@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Knowledge Graph">
+  <meta name="theme-color" content="#050811">
+  <title>Pocket Cloud Knowledge Graph Explorer</title>
+  <link rel="stylesheet" href="./shared-ui/tokens.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">KG</div>
+      <div class="brand-text">
+        <h1>Pocket Cloud Knowledge Graph</h1>
+        <p class="subtitle hide-mobile">Navigate Topology • Curate &amp; Verify • Test Cached Actions</p>
+        <p class="mob-sub mobile-only" id="mobKgSubWrap"><span class="dot"></span><span id="mobKgSub">Loading graph...</span></p>
+      </div>
+    </div>
+
+    <div class="topbar-stats hide-mobile" id="topStats">
+      <span class="stat-pill"><strong id="statVersion">v1.0.0</strong></span>
+      <span class="stat-pill"><strong id="statNodes">0</strong> Nodes</span>
+      <span class="stat-pill"><strong id="statEdges">0</strong> Edges</span>
+      <span class="stat-pill ok"><strong id="statVerified">0%</strong> Verified</span>
+      <span class="stat-pill"><strong id="statActions">0</strong> Actions</span>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btnMobSearch" type="button" class="btn btn-ghost mobile-only" aria-label="Search nodes">&#x1F50D;</button>
+      <div class="search-wrap" id="searchWrap">
+        <input id="globalSearch" type="search" placeholder="Search nodes, devices, IPs, rooms..." autocomplete="off" aria-label="Search nodes, devices, IPs, rooms...">
+        <div id="searchResults" class="search-dropdown hidden"></div>
+      </div>
+      <button id="btnSync" class="btn btn-primary" title="Pull live telemetry from cluster, Home Hub, Disc Caster & MQTT Profiler" type="button">&#x21BB; <span class="hide-mobile">Sync Live</span></button>
+      <a id="btnExport" class="btn btn-ghost hide-mobile" href="api/export" download="pocket-cloud-knowledge-graph.json">Export</a>
+      <a class="btn btn-ghost hide-mobile" href="/">Pocket Cloud &nearr;</a>
+    </div>
+  </header>
+
+  <nav class="tabs hide-mobile" id="mainTabs">
+    <button class="tab active" data-tab="explorer" type="button">Explorer</button>
+    <button class="tab" data-tab="versions" type="button">Versions &amp; Growth <span id="versionsDriftBadge" class="badge hidden">0</span></button>
+    <button class="tab" data-tab="audit" type="button">Audit &amp; Verify <span id="auditBadge" class="badge">0</span></button>
+    <button class="tab" data-tab="actions" type="button">Cached Actions</button>
+    <button class="tab" data-tab="directory" type="button">Directory</button>
+  </nav>
+
+  <main class="workspace">
+    <!-- VIEW 1: EXPLORER -->
+    <section id="tab-explorer" class="view active explorer-grid">
+      <div class="canvas-pane">
+        <div class="canvas-toolbar">
+          <div class="preset-group">
+            <div class="mode-switch" role="group" aria-label="Explorer view mode">
+              <button type="button" id="btnModeCards" class="mode-btn">Cards</button>
+              <button type="button" id="btnModeCanvas" class="mode-btn active">Canvas</button>
+            </div>
+            <label for="presetSelect" class="canvas-only-ctrl">View:</label>
+            <select id="presetSelect" class="canvas-only-ctrl">
+              <option value="core">Core Infrastructure &amp; Media</option>
+              <option value="home">Smart Home, Rooms &amp; Devices</option>
+              <option value="versions">Apps, Shared Libs &amp; Versions</option>
+              <option value="full">Full Systems Graph</option>
+              <option value="neighborhood">Selected Node Neighborhood</option>
+            </select>
+            <select id="hopDepthSelect" class="hidden canvas-only-ctrl" title="Neighborhood depth" aria-label="Neighborhood depth">
+              <option value="1">1-hop</option>
+              <option value="2">2-hop</option>
+            </select>
+          </div>
+          <div class="zoom-controls canvas-only-ctrl">
+            <button id="btnZoomIn" class="btn-icon" title="Zoom in" type="button">+</button>
+            <button id="btnZoomOut" class="btn-icon" title="Zoom out" type="button">−</button>
+            <button id="btnFit" class="btn btn-ghost btn-sm" type="button">Fit</button>
+            <button id="btnRelayout" class="btn btn-ghost btn-sm" type="button">Re-layout</button>
+            <button id="btnAddNodeOpen" class="btn btn-ghost btn-sm hide-mobile" type="button">+ Node</button>
+          </div>
+        </div>
+
+        <div id="typeChips" class="type-chips h-scroll-row canvas-only-ctrl"></div>
+
+        <div id="mobileNavigator" class="nav-shell hidden">
+          <div id="navHubPills" class="nav-hub-pills h-scroll-row"></div>
+          <div id="navBreadcrumbs" class="nav-breadcrumbs hidden"></div>
+          <div id="navFocusCard" class="nav-focus-wrap hidden"></div>
+          <div id="navBody" class="nav-body"></div>
+        </div>
+
+        <div class="canvas-stage" id="canvasStage">
+          <canvas id="graphCanvas"></canvas>
+          <div id="canvasTooltip" class="canvas-tooltip hidden"></div>
+          <div id="impactBanner" class="impact-banner hidden">
+            <span id="impactBannerText"></span>
+            <button id="btnClearImpact" class="btn btn-sm btn-ghost" type="button">Clear Highlight</button>
+          </div>
+          <div class="canvas-legend hide-mobile">
+            <span><i class="dot verified"></i> Verified ✓</span>
+            <span><i class="dot critical"></i> Critical Plug</span>
+            <span><i class="dot custom"></i> Curated / Custom</span>
+            <span><i class="dot inferred"></i> Inferred (Dashed)</span>
+            <span><i class="dot impacted"></i> Blast Radius</span>
+          </div>
+          <div id="mobSelectionBar" class="mob-selection-bar mobile-only">
+            <div class="mob-sel-picks" id="mobQuickPicks">
+              <button type="button" class="chip-btn" data-jump="device:cluster_power">Cluster Power</button>
+              <button type="button" class="chip-btn" data-jump="singleton:mosquitto">Mosquitto</button>
+              <button type="button" class="chip-btn" data-jump="app:disc-caster">Disc Caster</button>
+              <button type="button" class="chip-btn" data-jump="app:home-hub">Home Hub</button>
+            </div>
+            <div id="mobSelActive" class="mob-sel-active hidden">
+              <div class="pcu-u-19fb48">
+                <span id="mobSelType" class="type-pill">host</span>
+                <strong id="mobSelLabel" class="pcu-u-391ef1">Node</strong>
+              </div>
+              <button type="button" id="btnMobOpenInspector" class="btn btn-primary btn-sm">Inspect &#x2303;</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="inspectorBackdrop" class="inspector-backdrop"></div>
+      <aside class="inspector-pane" id="inspectorPane">
+        <div class="sheet-handle mobile-only"></div>
+        <div class="mob-insp-topbar mobile-only">
+          <strong>Node Inspector</strong>
+          <button type="button" id="btnCloseInspectorMobile" class="btn btn-ghost btn-sm">Done</button>
+        </div>
+        <div id="inspectorEmpty" class="empty-state">
+          <h3>Select any node to inspect &amp; verify</h3>
+          <p>Click a node on the canvas, search above, or switch to <strong>Audit &amp; Verify</strong> to review unverified systems, missing room assignments, and critical power plugs.</p>
+          <div class="quick-picks">
+            <button class="chip-btn" data-jump="device:cluster_power" type="button">Cluster Power</button>
+            <button class="chip-btn" data-jump="singleton:mosquitto" type="button">Mosquitto Broker</button>
+            <button class="chip-btn" data-jump="app:disc-caster" type="button">Disc Caster</button>
+            <button class="chip-btn" data-jump="app:home-hub" type="button">Home Hub</button>
+          </div>
+        </div>
+
+        <div id="inspectorContent" class="hidden">
+          <div class="inspector-header">
+            <div>
+              <span id="inspTypeBadge" class="type-pill">host</span>
+              <h2 id="inspTitle">Node</h2>
+              <code id="inspId" class="muted-code"></code>
+            </div>
+            <button id="btnToggleVerify" class="btn btn-verify" type="button">Verify ✓</button>
+          </div>
+
+          <div id="inspCriticalAlert" class="alert-danger hidden"></div>
+
+          <div class="inspector-quick-actions">
+            <button id="btnFocusNeighborhood" class="btn btn-ghost btn-sm" type="button">Neighborhood</button>
+            <button id="btnTraceImpact" class="btn btn-warn btn-sm" type="button">Trace Blast Radius</button>
+          </div>
+
+          <div id="inspImpactBox" class="card-sub hidden">
+            <div class="card-sub-head">
+              <strong>Blast Radius (<span id="inspImpactCount">0</span> impacted)</strong>
+              <button id="btnCloseImpactBox" class="btn-icon btn-sm" type="button">×</button>
+            </div>
+            <div id="inspImpactPaths" class="impact-paths"></div>
+          </div>
+
+          <form id="nodeEditForm" class="curation-form">
+            <h4>Curate &amp; Annotate</h4>
+            <label>Display Label
+              <input id="editLabel" type="text" aria-label="edit Label">
+            </label>
+            <label>Assigned Room
+              <select id="editRoom" aria-label="edit Room"></select>
+            </label>
+            <label>Aliases (comma-separated)
+              <input id="editAliases" type="text" placeholder="alias1, alias2" aria-label="alias1, alias2">
+            </label>
+            <label>Operator Verification Notes
+              <textarea id="editNotes" rows="2" placeholder="Physical location, wiring notes, caveats..." aria-label="Physical location, wiring notes, caveats..."></textarea>
+            </label>
+            <label>Critical Plug Safety Warning
+              <input id="editCritical" type="text" placeholder="Leave blank if non-critical" aria-label="Leave blank if non critical">
+            </label>
+            <div class="form-row">
+              <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
+              <span id="saveFeedback" class="feedback-text"></span>
+            </div>
+          </form>
+
+          <div class="relations-section">
+            <h4>Relationships (<span id="relCount">0</span>)</h4>
+            <div id="relList" class="rel-list"></div>
+
+            <form id="addEdgeForm" class="add-edge-form">
+              <h5>+ Add Relationship</h5>
+              <div class="edge-inputs">
+                <select id="newEdgeType" aria-label="new Edge Type"></select>
+                <input id="newEdgeTarget" list="allNodesDatalist" placeholder="Target node ID or label..." required aria-label="Target node ID or label...">
+                <datalist id="allNodesDatalist"></datalist>
+                <button type="submit" class="btn btn-ghost btn-sm">Link</button>
+              </div>
+            </form>
+          </div>
+
+          <details class="raw-attrs">
+            <summary>Live Telemetry &amp; Attributes</summary>
+            <pre id="inspAttrsJson"></pre>
+          </details>
+        </div>
+      </aside>
+    </section>
+
+    <!-- VIEW 1B: VERSIONS & GROWTH -->
+    <section id="tab-versions" class="view hidden">
+      <div class="audit-container">
+        <div class="audit-summary-grid" id="versionsSummaryGrid"></div>
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <h3>Shared Libraries &amp; Interlink Blast Radius</h3>
+              <p class="muted">Changes in <code>shared/</code> affect every dependent app bundled with <code>_shared/&lt;lib&gt;</code>.</p>
+            </div>
+          </div>
+          <div id="sharedLibsWrap" class="versions-grid"></div>
+        </div>
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <h3>Application Version Control &amp; Fleet Parity</h3>
+              <p class="muted">Tracks <code>catalog.json</code>, local <code>package.json</code>, <code>version-history.json</code>, git changes, and live host deployments.</p>
+            </div>
+          </div>
+          <div id="appVersionsWrap" class="versions-grid"></div>
+        </div>
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <h3>Knowledge Graph Growth Over Time</h3>
+              <p class="muted">Recorded automatically on every sync to track topology expansion, verified coverage, and drift.</p>
+            </div>
+          </div>
+          <div id="growthChartWrap" class="sparkline-box"></div>
+          <div id="growthListWrap" class="audit-list pcu-u-43cfd3"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: AUDIT & VERIFY -->
+    <section id="tab-audit" class="view hidden">
+      <div class="audit-container">
+        <div class="audit-summary-grid" id="auditSummaryGrid"></div>
+        <div class="audit-columns pcu-u-363cda">
+          <div class="card">
+            <h3>Intuitive Leaps &amp; Verification Questions</h3>
+            <p class="muted">Gaps the Knowledge Graph detected across cluster &amp; smart-home sources. Pick an answer to verify and link.</p>
+            <div id="auditProposalsList" class="audit-list"></div>
+          </div>
+          <div class="card">
+            <h3>Contradictions &amp; Data Gaps</h3>
+            <p class="muted">Cross-source conflicts and missing live telemetry feeds.</p>
+            <div id="auditContradictionsList" class="audit-list"></div>
+          </div>
+        </div>
+        <div class="audit-columns">
+          <div class="card">
+            <h3>Core Infrastructure Needing Verification</h3>
+            <p class="muted">Confirm each host, singleton, app, media target, and critical plug is accurate.</p>
+            <div id="auditUnverifiedList" class="audit-list"></div>
+          </div>
+          <div class="card">
+            <h3>Hosts Missing Room Assignment</h3>
+            <p class="muted">Assign physical rooms so smart-home &amp; media handoff actions know where hardware sits.</p>
+            <div id="auditMissingRoomList" class="audit-list"></div>
+          </div>
+          <div class="card">
+            <h3>Critical Power Plug Guards &amp; Anomalies</h3>
+            <div id="auditCriticalList" class="audit-list"></div>
+            <h4 class="pcu-u-2239d6">Orphan / Disconnected Nodes</h4>
+            <div id="auditOrphanList" class="audit-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: CACHED ACTIONS -->
+    <section id="tab-actions" class="view hidden">
+      <div class="actions-container">
+        <div class="card">
+          <h3>Intent Resolution &amp; Safety Tester</h3>
+          <p class="muted">Test how agents resolve natural-language intents against live graph bindings without executing side effects.</p>
+          <div class="tester-row">
+            <input id="intentInput" type="text" placeholder="e.g. play dvd upstairs, turn off cluster-power, lock all doors" aria-label="e.g. play dvd upstairs, turn off cluster power, lock all doors">
+            <button id="btnResolveIntent" class="btn btn-primary" type="button">Resolve Intent</button>
+          </div>
+          <div class="quick-picks pcu-u-3dc98b">
+            <button class="chip-btn intent-sample" type="button">play dvd upstairs</button>
+            <button class="chip-btn intent-sample" type="button">turn off cluster-power</button>
+            <button class="chip-btn intent-sample" type="button">lock all doors</button>
+            <button class="chip-btn intent-sample" type="button">cluster energy</button>
+            <button class="chip-btn intent-sample" type="button">kitchen room state</button>
+          </div>
+          <pre id="intentOutput" class="code-box hidden"></pre>
+        </div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <h3>Cached Action Recipes (<span id="actionsListCount">0</span>)</h3>
+              <p class="muted">Builtin and learned recipes verified against current graph fingerprint.</p>
+            </div>
+            <button id="btnToggleNewAction" class="btn btn-ghost btn-sm" type="button">+ Record Custom Action</button>
+          </div>
+          <form id="newActionForm" class="curation-form hidden pcu-u-8d200c">
+            <div class="grid-2">
+              <label>Action ID <input id="actId" type="text" placeholder="custom.movie_night" required aria-label="custom.movie night"></label>
+              <label>Title <input id="actTitle" type="text" placeholder="Downstairs Movie Night" required aria-label="Downstairs Movie Night"></label>
+              <label>Aliases (comma-separated) <input id="actAliases" type="text" placeholder="movie night, watch movie" aria-label="movie night, watch movie"></label>
+              <label>MCP Tool Name <input id="actTool" type="text" value="cluster_media" required aria-label="act Tool"></label>
+            </div>
+            <label>Tool Arguments JSON <textarea id="actArgs" rows="2" aria-label="act Args">{"action":"play","target":"kodi:media-box-1","resume":"auto"}</textarea></label>
+            <button type="submit" class="btn btn-primary btn-sm">Save Learned Action</button>
+          </form>
+          <div id="actionsTableWrap"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: DIRECTORY -->
+    <section id="tab-directory" class="view hidden">
+      <div class="directory-container card">
+        <div class="directory-filters">
+          <select id="dirTypeFilter" aria-label="dir Type Filter">
+            <option value="">All Types</option>
+          </select>
+          <select id="dirVerifyFilter" aria-label="dir Verify Filter">
+            <option value="">All Verification States</option>
+            <option value="verified">Verified Only</option>
+            <option value="unverified">Unverified Only</option>
+          </select>
+          <input id="dirSearch" type="search" placeholder="Filter table..." aria-label="Filter table...">
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Type</th>
+                <th>Label</th>
+                <th>ID</th>
+                <th>Room / Host</th>
+                <th>Status</th>
+                <th>Verified</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="dirTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ADD CUSTOM NODE MODAL -->
+  <dialog id="addNodeDialog" class="modal">
+    <div class="sheet-handle mobile-only"></div>
+    <form id="addNodeForm" method="dialog" class="curation-form">
+      <h3>Add Missing System / Node</h3>
+      <label>Node ID <input id="newNodeId" type="text" placeholder="host:my-device or device:amp" required aria-label="host:my device or device:amp"></label>
+      <label>Type <select id="newNodeType" aria-label="new Node Type"></select></label>
+      <label>Display Label <input id="newNodeLabel" type="text" placeholder="Living Room Receiver" required aria-label="Living Room Receiver"></label>
+      <label>Assign Room <select id="newNodeRoom" aria-label="new Node Room"></select></label>
+      <label>Notes <textarea id="newNodeNotes" rows="2" aria-label="new Node Notes"></textarea></label>
+      <div class="form-row">
+        <button type="submit" class="btn btn-primary">Create Node</button>
+        <button type="button" id="btnCancelAddNode" class="btn btn-ghost">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <nav class="bottom-nav" id="mobileBottomNav" aria-label="Mobile Navigation">
+    <button type="button" class="bnav-btn active" data-mob-tab="explorer">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><line x1="10.8" y1="7.2" x2="6.2" y2="16.8"/><line x1="13.2" y1="7.2" x2="17.8" y2="16.8"/><line x1="7.5" y1="19" x2="16.5" y2="19"/></svg>
+      <span>Explore</span>
+    </button>
+    <button type="button" class="bnav-btn" data-mob-tab="versions">
+      <span class="bnav-badge hidden" id="mobDriftBadge">0</span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="12" r="3"/><path d="M8.6 7.5 15.4 10.5M8.6 16.5 15.4 13.5"/></svg>
+      <span>Versions</span>
+    </button>
+    <button type="button" class="bnav-btn" data-mob-tab="audit">
+      <span class="bnav-badge" id="mobAuditBadge">0</span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+      <span>Audit</span>
+    </button>
+    <button type="button" class="bnav-btn" data-mob-tab="actions">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+      <span>Actions</span>
+    </button>
+    <button type="button" class="bnav-btn" id="mobTabMore">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+      <span>More</span>
+    </button>
+  </nav>
+
+  <div class="sheet-backdrop" id="moreSheet">
+    <div class="sheet-panel">
+      <div class="sheet-handle"></div>
+      <div class="card-head-row pcu-u-c44b12">
+        <strong class="pcu-u-96b670">Knowledge Graph</strong>
+        <button type="button" id="btnCloseMoreSheet" class="btn btn-ghost btn-sm">Done</button>
+      </div>
+      <div class="sheet-scroll">
+        <div class="sheet-section-lbl">Graph Telemetry</div>
+        <div class="sheet-kpis">
+          <div class="sheet-kpi"><div class="lbl">Nodes / Edges</div><div class="val" id="sheetNodesEdges">—</div></div>
+          <div class="sheet-kpi"><div class="lbl">Verified / Actions</div><div class="val" id="sheetVerifiedActions">—</div></div>
+        </div>
+        <div class="sheet-section-lbl">Tools &amp; Links</div>
+        <button type="button" class="sheet-row" id="sheetSyncBtn">
+          <span>&#x21BB; Sync Live Telemetry</span>
+          <span class="muted" id="sheetVersionMeta">v1.0.0</span>
+        </button>
+        <button type="button" class="sheet-row" id="sheetAddNodeBtn">
+          <span>+ Add Custom Node</span>
+          <span class="muted">&rsaquo;</span>
+        </button>
+        <button type="button" class="sheet-row" id="sheetDirectoryBtn">
+          <span>Full Node Directory</span>
+          <span class="muted">&rsaquo;</span>
+        </button>
+        <a class="sheet-row" href="api/export" download="pocket-cloud-knowledge-graph.json">
+          <span>Export Graph JSON</span>
+          <span class="muted">&darr;</span>
+        </a>
+        <a class="sheet-row" href="/">
+          <span>Pocket Cloud Cluster</span>
+          <span class="muted">&nearr;</span>
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="./shared-ui/dom.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

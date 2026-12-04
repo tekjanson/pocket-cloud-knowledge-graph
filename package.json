@@ -1,0 +1,16 @@
+{
+  "name": "knowledge-graph",
+  "version": "1.0.6",
+  "private": false,
+  "description": "Interactive Pocket Cloud Systems Knowledge Graph Explorer, Curation & Action Verifier",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/verify.test.js"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tekjanson/pocket-cloud-knowledge-graph.git"
+  }
+}

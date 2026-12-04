@@ -1,0 +1,37 @@
+{
+  "name": "knowledge-graph",
+  "displayName": "Knowledge Graph",
+  "version": "1.0.6",
+  "description": "Interactive Pocket Cloud Systems Knowledge Graph Explorer, Human Curation & Cached Action Verifier",
+  "port": 3300,
+  "basePath": "/knowledge-graph",
+  "routePrefix": "/knowledge-graph",
+  "hostname": "knowledge-graph.local",
+  "healthPath": "/knowledge-graph/api/health",
+  "entry": "server.js",
+  "sharedLibs": [
+    "knowledge-graph",
+    "event-bus",
+    "app-kit",
+    "ui-kit"
+  ],
+  "defaultRole": "web",
+  "icon": "KG",
+  "color": "#06b6d4",
+  "defaultEnv": {
+    "PORT": "3300",
+    "BASE_PATH": "/knowledge-graph",
+    "NODE_ENV": "production",
+    "CLUSTER_AGENT_URL": "http://127.0.0.1:8080",
+    "HOME_HUB_URL": "http://127.0.0.1:3100/home-hub",
+    "MQTT_PROFILER_URL": "http://127.0.0.1:3200/mqtt-profiler",
+    "DISC_CASTER_URL": "http://127.0.0.1:8095/disc-caster",
+    "GAME_CASTER_URL": "http://127.0.0.1:3400/game-caster",
+    "CAD_STUDIO_URL": "http://127.0.0.1:3500/cad-studio",
+    "SOUND_CASTER_URL": "http://127.0.0.1:3600/sound-caster",
+    "NODERED_URL": "http://127.0.0.1:1880",
+    "MQTT_HOST": "127.0.0.1",
+    "MQTT_FALLBACK_HOST": "",
+    "MQTT_PORT": "1883"
+  }
+}
