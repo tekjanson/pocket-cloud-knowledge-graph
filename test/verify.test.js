@@ -8,7 +8,7 @@ const path = require("path");
 process.env.POCKET_CLOUD_SITE_CONFIG = "none";
 const { createKnowledgeGraphApp } = require("../server");
 
-function reqJson(baseUrl, relPath, { method = "GET", body = null } = {}) {
+function reqJson(baseUrl, relPath, { method = "GET", body = null, headers = {} } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(`${baseUrl}${relPath}`);
     const payload = body !== null ? JSON.stringify(body) : null;
@@ -17,8 +17,8 @@ function reqJson(baseUrl, relPath, { method = "GET", body = null } = {}) {
       {
         method,
         headers: payload
-          ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) }
-          : {},
+          ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload), ...headers }
+          : { ...headers },
       },
       (res) => {
         let raw = "";
@@ -70,6 +70,9 @@ async function main() {
     port: 0,
     basePath: "/knowledge-graph",
     dataDir: tmpDir,
+    discourseDbPath: path.join(tmpDir, "doc-discourse.db"),
+    codeDbPath: path.join(tmpDir, "code-graph.db"),
+    benchmarkPath: path.join(tmpDir, "gumbridge-benchmark.json"),
     repoRoot,
     disableMqtt: true,
     autoSync: false,
@@ -117,6 +120,32 @@ async function main() {
     const health = await reqJson(baseUrl, "/api/health");
     assert.strictEqual(health.status, 200);
     assert.strictEqual(health.data.app, "knowledge-graph");
+    assert.strictEqual(health.data.storage.engine, "sqlite-wal");
+
+    const discExtract = await reqJson(baseUrl, "/api/discourse/extract", {
+      method: "POST",
+      body: {
+        docId: "api_test_doc",
+        title: "API Discourse Test",
+        genre: "conversation",
+        mode: "heuristic",
+        text: "We parked near a house on Tuesday, February 2nd. The door was locked, so we walked to another building the following week.",
+      },
+    });
+    assert.strictEqual(discExtract.status, 200);
+    assert.strictEqual(discExtract.data.ok, true);
+
+    const discList = await reqJson(baseUrl, "/api/discourse");
+    assert.strictEqual(discList.status, 200);
+    assert.ok(discList.data.docs.some((d) => d.docId === "api_test_doc"));
+
+    const discDoc = await reqJson(baseUrl, "/api/discourse/doc/api_test_doc");
+    assert.strictEqual(discDoc.status, 200);
+    assert.strictEqual(discDoc.data.doc.docId, "api_test_doc");
+
+    const discSearch = await reqJson(baseUrl, "/api/discourse/search?q=locked");
+    assert.strictEqual(discSearch.status, 200);
+    assert.ok(discSearch.data.hits.some((h) => h.docId === "api_test_doc"));
 
     const graph = await reqJson(baseUrl, "/api/graph");
     assert.strictEqual(graph.status, 200);
@@ -182,6 +211,117 @@ async function main() {
 
     const exp = await reqJson(baseUrl, "/api/export");
     assert.strictEqual(exp.status, 200);
+
+    const expLd = await reqJson(baseUrl, "/api/export?format=jsonld&privacy=lan");
+    assert.strictEqual(expLd.status, 200);
+    assert.ok(expLd.data["@context"] && Array.isArray(expLd.data["@graph"]));
+
+    const expMl = await reqJson(baseUrl, "/api/export?format=graphml&privacy=lan");
+    assert.strictEqual(expMl.status, 200);
+    assert.ok(String(expMl.data).includes("<graphml"));
+
+    const schemaRes = await reqJson(baseUrl, "/api/schema");
+    assert.strictEqual(schemaRes.status, 200);
+    assert.strictEqual(schemaRes.data.ok, true);
+    assert.ok(Array.isArray(schemaRes.data.nodeTypes) && Array.isArray(schemaRes.data.collectors));
+
+    const patRes = await reqJson(baseUrl, "/api/query", {
+      method: "POST",
+      body: {
+        mode: "pattern",
+        nodeFilter: { type: "host" },
+        hops: [{ edgeType: "HOSTS", direction: "out" }],
+      },
+    });
+    assert.strictEqual(patRes.status, 200);
+    assert.strictEqual(patRes.data.ok, true);
+    assert.ok(patRes.data.count >= 1);
+
+    const ctxRes = await reqJson(baseUrl, "/api/query", {
+      method: "POST",
+      body: { mode: "context", query: "mosquitto", privacyMax: "lan", tokenBudget: 600 },
+    });
+    assert.strictEqual(ctxRes.status, 200);
+    assert.strictEqual(ctxRes.data.ok, true);
+    assert.ok(Array.isArray(ctxRes.data.nodes) && ctxRes.data.estimatedTokens <= 600);
+
+    // Test federated code-graph endpoints (/api/code, /sync, /search, /file, /impact)
+    const syncBundle = {
+      meta: { indexedAt: new Date().toISOString(), gitHead: "test123", durationMs: 5, bridgeCountsByKind: { "route-bridge": 1 } },
+      contractAudit: {
+        auditedAt: new Date().toISOString(),
+        totalFindings: 1,
+        countsByKind: { "stale-doc-ref": 1, "orphan-route-call": 0, "orphan-mqtt-pub": 0, "unreferenced-schema-table": 0 },
+        findings: [{ kind: "stale-doc-ref", severity: "warn", contractKey: "apps/demo/old.js", filePath: "AGENTS.md", line: 1, message: "Doc cites missing path", evidence: "" }],
+      },
+      files: [
+        { filePath: "apps/demo/server.js", ownerNodeId: "app:demo", lang: "js", sizeBytes: 120, lineCount: 10, contentHash: "aaa", summary: "handleDemo" },
+        { filePath: "apps/demo/public/app.js", ownerNodeId: "app:demo", lang: "js", sizeBytes: 80, lineCount: 6, contentHash: "bbb", summary: "loadDemo" },
+      ],
+      symbols: [
+        { id: "sym:1", filePath: "apps/demo/server.js", ownerNodeId: "app:demo", name: "handleDemo", kind: "function", lineStart: 2, exported: true },
+      ],
+      refs: [],
+      bridges: [
+        {
+          id: "cb:1",
+          bridgeKind: "route-bridge",
+          subtype: "entity-associative",
+          family: "entity",
+          kgEdgeHint: "BRIDGES_TO",
+          contractKey: "/api/demo/items",
+          fromFile: "apps/demo/public/app.js",
+          toFile: "apps/demo/server.js",
+          fromOwner: "app:demo",
+          toOwner: "app:demo",
+          fromLine: 2,
+          toLine: 4,
+          confidence: 0.94,
+          rationale: "Calls /api/demo/items",
+          evidence: "fetch('/api/demo/items')",
+        },
+      ],
+    };
+    const syncHeaders = process.env.CLUSTER_TOKEN ? { "X-Cluster-Token": process.env.CLUSTER_TOKEN } : {};
+    const codeSyncRes = await reqJson(baseUrl, "/api/code/sync", { method: "POST", headers: syncHeaders, body: syncBundle });
+    assert.strictEqual(codeSyncRes.status, 200);
+    assert.strictEqual(codeSyncRes.data.ok, true);
+    assert.strictEqual(codeSyncRes.data.stats.bridgeCount, 1);
+
+    const codeOverviewRes = await reqJson(baseUrl, "/api/code");
+    assert.strictEqual(codeOverviewRes.status, 200);
+    assert.strictEqual(codeOverviewRes.data.stats.fileCount, 2);
+    assert.ok(codeOverviewRes.data.auditSummary && codeOverviewRes.data.auditSummary.totalFindings === 1);
+
+    const codeAuditRes = await reqJson(baseUrl, "/api/code/audit");
+    assert.strictEqual(codeAuditRes.status, 200);
+    assert.strictEqual(codeAuditRes.data.audit.totalFindings, 1);
+
+    const semRes = await reqJson(baseUrl, "/api/query", {
+      method: "POST",
+      body: {
+        mode: "semantic",
+        useEmbeddings: false,
+        query: "how does handleDemo work on it",
+        privacyMax: "private",
+        recentTurns: [{ role: "user", text: "Checking apps/demo/server.js on node-1" }],
+      },
+    });
+    assert.strictEqual(semRes.status, 200);
+    assert.ok(Array.isArray(semRes.data.codeBridges) && semRes.data.codeBridges.some((b) => b.filePath === "apps/demo/server.js"));
+    assert.ok(Array.isArray(semRes.data.resolvedBridges) && semRes.data.resolvedBridges.length >= 1);
+
+    const codeSearchRes = await reqJson(baseUrl, "/api/code/search?q=handleDemo");
+    assert.strictEqual(codeSearchRes.status, 200);
+    assert.ok(codeSearchRes.data.count >= 1);
+
+    const codeFileRes = await reqJson(baseUrl, "/api/code/file?path=" + encodeURIComponent("apps/demo/server.js"));
+    assert.strictEqual(codeFileRes.status, 200);
+    assert.strictEqual(codeFileRes.data.file.inboundBridges.length, 1);
+
+    const codeImpactRes = await reqJson(baseUrl, "/api/code/impact?target=" + encodeURIComponent("/api/demo/items"));
+    assert.strictEqual(codeImpactRes.status, 200);
+    assert.ok(codeImpactRes.data.impactedFiles.length >= 2);
 
     console.log("PASS apps/knowledge-graph/test/verify.test.js");
   } finally {

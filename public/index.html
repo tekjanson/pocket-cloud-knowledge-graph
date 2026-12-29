@@ -9,6 +9,7 @@
   <meta name="theme-color" content="#050811">
   <title>Pocket Cloud Knowledge Graph Explorer</title>
   <link rel="stylesheet" href="./shared-ui/tokens.css">
+  <link rel="stylesheet" href="./shared-ui/motion.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -24,8 +25,10 @@
 
     <div class="topbar-stats hide-mobile" id="topStats">
       <span class="stat-pill"><strong id="statVersion">v1.0.0</strong></span>
+      <span class="stat-pill ok"><strong id="statStorage">SQLite WAL</strong></span>
       <span class="stat-pill"><strong id="statNodes">0</strong> Nodes</span>
       <span class="stat-pill"><strong id="statEdges">0</strong> Edges</span>
+      <span class="stat-pill"><strong id="statBridges">0</strong> Bridges</span>
       <span class="stat-pill ok"><strong id="statVerified">0%</strong> Verified</span>
       <span class="stat-pill"><strong id="statActions">0</strong> Actions</span>
     </div>
@@ -44,6 +47,8 @@
 
   <nav class="tabs hide-mobile" id="mainTabs">
     <button class="tab active" data-tab="explorer" type="button">Explorer</button>
+    <button class="tab" data-tab="discourse" type="button">Discourse &amp; Bridges <span id="discourseBridgeBadge" class="badge">0</span></button>
+    <button class="tab" data-tab="code" type="button">Code Bridges <span id="codeBridgeBadge" class="badge">0</span></button>
     <button class="tab" data-tab="versions" type="button">Versions &amp; Growth <span id="versionsDriftBadge" class="badge hidden">0</span></button>
     <button class="tab" data-tab="audit" type="button">Audit &amp; Verify <span id="auditBadge" class="badge">0</span></button>
     <button class="tab" data-tab="actions" type="button">Cached Actions</button>
@@ -64,6 +69,8 @@
             <select id="presetSelect" class="canvas-only-ctrl">
               <option value="core">Core Infrastructure &amp; Media</option>
               <option value="home">Smart Home, Rooms &amp; Devices</option>
+              <option value="people">People, Identities &amp; Life Context</option>
+              <option value="discourse">Discourse, Entities &amp; Bridges</option>
               <option value="versions">Apps, Shared Libs &amp; Versions</option>
               <option value="full">Full Systems Graph</option>
               <option value="neighborhood">Selected Node Neighborhood</option>
@@ -158,6 +165,22 @@
             <button id="btnTraceImpact" class="btn btn-warn btn-sm" type="button">Trace Blast Radius</button>
           </div>
 
+          <div id="inspDiscourseBox" class="card-sub hidden">
+            <div class="card-sub-head">
+              <strong>Federated Discourse Subgraph</strong>
+              <button id="btnOpenDiscourseDoc" class="btn btn-primary btn-sm" type="button">Inspect Bridges &rarr;</button>
+            </div>
+            <div id="inspDiscourseMeta" class="muted"></div>
+          </div>
+
+          <div id="inspCodeBox" class="card-sub hidden">
+            <div class="card-sub-head">
+              <strong>Federated Code Bridges</strong>
+              <button id="btnOpenCodeOwner" class="btn btn-primary btn-sm" type="button">Open Code &rarr;</button>
+            </div>
+            <div id="inspCodeMeta" class="muted"></div>
+          </div>
+
           <div id="inspImpactBox" class="card-sub hidden">
             <div class="card-sub-head">
               <strong>Blast Radius (<span id="inspImpactCount">0</span> impacted)</strong>
@@ -210,6 +233,118 @@
           </details>
         </div>
       </aside>
+    </section>
+
+    <!-- VIEW 1A: FEDERATED DISCOURSE & GUMBRIDGE BRIDGES -->
+    <section id="tab-discourse" class="view hidden">
+      <div class="discourse-container">
+        <div class="audit-summary-grid" id="discourseSummaryGrid"></div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <h3>GUMBridge Taxonomy &amp; Local GPU Benchmark</h3>
+              <p class="muted">Multi-genre bridging anaphora taxonomy (11 subtypes across Entity, Set &amp; Comparison families) stored in federated SQLite WAL.</p>
+            </div>
+            <div class="discourse-controls">
+              <input id="discourseSearchInput" type="search" placeholder="Search federated discourse..." aria-label="Search federated discourse">
+              <button id="btnRefreshDiscourse" class="btn btn-ghost btn-sm" type="button">&#x21BB; Refresh</button>
+            </div>
+          </div>
+          <div id="discourseSubtypeChips" class="subtype-chips"></div>
+        </div>
+
+        <div class="discourse-split">
+          <div class="card discourse-list-pane">
+            <div class="card-head-row">
+              <h3>Federated Documents (<span id="discourseDocCount">0</span>)</h3>
+              <select id="discourseGenreFilter" aria-label="Filter discourse documents by genre">
+                <option value="">All Genres</option>
+              </select>
+            </div>
+            <div id="discourseDocsList" class="discourse-docs-list"></div>
+          </div>
+
+          <div class="card discourse-detail-pane">
+            <div id="discourseDetailEmpty" class="empty-state">
+              <h3>Select a federated document</h3>
+              <p>Click any Pocket Call, Riddle's Diary notebook, or technical document on the left to inspect span-highlighted bridging anaphors, graded salience entities, and de-contextualized RAG text.</p>
+            </div>
+            <div id="discourseDetailBody" class="hidden">
+              <div class="discourse-detail-head">
+                <div>
+                  <span id="discDocGenre" class="type-pill">conversation</span>
+                  <h2 id="discDocTitle">Document Title</h2>
+                  <code id="discDocMeta" class="muted-code"></code>
+                </div>
+                <div class="discourse-detail-actions">
+                  <button id="btnToggleDecontext" class="btn btn-ghost btn-sm" type="button">Show De-Contextualized RAG</button>
+                  <button id="btnJumpCoreNode" class="btn btn-primary btn-sm" type="button">Locate in Graph</button>
+                </div>
+              </div>
+
+              <div class="discourse-text-box" id="discTextBox"></div>
+
+              <div class="discourse-columns">
+                <div>
+                  <h4>Typed Bridging Links (<span id="discBridgesCount">0</span>)</h4>
+                  <div id="discBridgesList" class="disc-bridges-list"></div>
+                </div>
+                <div>
+                  <h4>Salient Entities &amp; Coref (<span id="discEntitiesCount">0</span>)</h4>
+                  <div id="discEntitiesList" class="disc-entities-list"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 1A2: FEDERATED CODE BRIDGES -->
+    <section id="tab-code" class="view hidden">
+      <div class="discourse-container">
+        <div class="audit-summary-grid" id="codeSummaryGrid"></div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <div>
+              <h3>Code Bridging Explorer (code-graph.db)</h3>
+              <p class="muted">Deterministic imports + implicit GUMBridge-typed contracts across HTTP routes, MQTT topics, SQLite schemas, env keys, cross-language scripts &amp; docs.</p>
+            </div>
+            <div class="discourse-controls">
+              <input id="codeSearchInput" type="search" placeholder="Search files, symbols, contracts..." aria-label="Search indexed code files and contracts">
+              <input id="codeImpactInput" type="search" placeholder="Blast radius target (e.g. doc_bridges)" aria-label="Trace recursive code blast radius target">
+              <button id="btnTraceCodeImpact" class="btn btn-warn btn-sm" type="button">Trace Impact</button>
+              <button id="btnAuditCodeContracts" class="btn btn-ghost btn-sm" type="button">Audit Contracts</button>
+              <button id="btnRefreshCode" class="btn btn-ghost btn-sm" type="button">&#x21BB; Refresh</button>
+            </div>
+          </div>
+          <div id="codeKindChips" class="subtype-chips"></div>
+          <div id="codeImpactResults" class="code-impact-box hidden"></div>
+          <div id="codeAuditPanel" class="code-audit-box hidden"></div>
+        </div>
+
+        <div class="discourse-split">
+          <div class="card discourse-list-pane">
+            <div class="card-head-row">
+              <h3>Indexed Files (<span id="codeFileCount">0</span>)</h3>
+              <select id="codeOwnerFilter" aria-label="Filter code files by app or shared library">
+                <option value="">All Apps &amp; Libs</option>
+              </select>
+            </div>
+            <div id="codeFileList" class="discourse-docs-list"></div>
+          </div>
+
+          <div class="card discourse-detail-pane">
+            <div id="codeFileDetailEmpty" class="empty-state">
+              <h3>Select a code file</h3>
+              <p>Click any indexed file on the left (or run a Blast Radius trace above) to inspect symbols, direct imports, and implicit cross-boundary contract bridges.</p>
+            </div>
+            <div id="codeFileDetail" class="hidden"></div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- VIEW 1B: VERSIONS & GROWTH -->
@@ -339,6 +474,13 @@
             <option value="verified">Verified Only</option>
             <option value="unverified">Unverified Only</option>
           </select>
+          <select id="dirLifecycleFilter" aria-label="Filter by temporal lifecycle">
+            <option value="">All Lifecycles</option>
+            <option value="active">Active</option>
+            <option value="cooling">Cooling</option>
+            <option value="dormant">Dormant</option>
+            <option value="historical">Historical</option>
+          </select>
           <input id="dirSearch" type="search" placeholder="Filter table..." aria-label="Filter table...">
         </div>
         <div class="table-scroll">
@@ -427,6 +569,14 @@
         </button>
         <button type="button" class="sheet-row" id="sheetDirectoryBtn">
           <span>Full Node Directory</span>
+          <span class="muted">&rsaquo;</span>
+        </button>
+        <button type="button" class="sheet-row" id="sheetDiscourseBtn">
+          <span>Discourse &amp; GUMBridge</span>
+          <span class="muted">&rsaquo;</span>
+        </button>
+        <button type="button" class="sheet-row" id="sheetCodeBtn">
+          <span>Code Bridges</span>
           <span class="muted">&rsaquo;</span>
         </button>
         <a class="sheet-row" href="api/export" download="pocket-cloud-knowledge-graph.json">

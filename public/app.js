@@ -18,6 +18,23 @@
     integration: "#2dd4bf",
     automation: "#fb923c",
     tool: "#475569",
+    waymark_sheet: "#10b981",
+    memory: "#00e676",
+    topic: "#f472b6",
+    day: "#fbbf24",
+    person: "#f43f5e",
+    identity: "#fb7185",
+    drive_document: "#60a5fa",
+    drive_folder: "#3b82f6",
+    discourse_doc: "#38bdf8",
+    doc_entity: "#c084fc",
+    call_session: "#f472b6",
+    notebook: "#34d399",
+    ai_thread: "#818cf8",
+    ai_agent: "#a855f7",
+    ai_run: "#c084fc",
+    video: "#fb7185",
+    feedback: "#fbbf24",
   };
 
   const CORE_TYPES = new Set([
@@ -31,6 +48,8 @@
     "mqtt_topic",
   ]);
   const HOME_TYPES = new Set(["floor", "room", "device", "device_group", "bim_asset", "integration", "automation"]);
+  const PEOPLE_TYPES = new Set(["person", "identity", "room", "device", "host", "automation", "waymark_sheet", "drive_document"]);
+  const DISCOURSE_TYPES = new Set(["discourse_doc", "doc_entity", "call_session", "notebook", "drive_document", "person"]);
   const VERSIONS_TYPES = new Set(["shared_lib", "app", "host", "singleton", "docker_container"]);
 
   function escHtml(s) {
@@ -52,6 +71,18 @@
     history: null,
     nodeTypes: [],
     edgeTypes: [],
+    storage: null,
+    discourseStats: null,
+    discourseOverview: null,
+    discourseSelectedDoc: null,
+    discourseSubtypeFilter: null,
+    discourseShowDecontext: false,
+    discourseSelectedBridgeIdx: null,
+    codeStats: null,
+    codeOverview: null,
+    codeSelectedFile: null,
+    codeKindFilter: null,
+    codeOwnerFilter: "",
     selectedId: null,
     impactedIds: new Set(),
     impactRootId: null,
@@ -69,10 +100,53 @@
 
   const el = {
     statVersion: document.getElementById("statVersion"),
+    statStorage: document.getElementById("statStorage"),
     statNodes: document.getElementById("statNodes"),
     statEdges: document.getElementById("statEdges"),
+    statBridges: document.getElementById("statBridges"),
     statVerified: document.getElementById("statVerified"),
     statActions: document.getElementById("statActions"),
+    discourseBridgeBadge: document.getElementById("discourseBridgeBadge"),
+    codeBridgeBadge: document.getElementById("codeBridgeBadge"),
+    inspDiscourseBox: document.getElementById("inspDiscourseBox"),
+    inspDiscourseMeta: document.getElementById("inspDiscourseMeta"),
+    btnOpenDiscourseDoc: document.getElementById("btnOpenDiscourseDoc"),
+    inspCodeBox: document.getElementById("inspCodeBox"),
+    inspCodeMeta: document.getElementById("inspCodeMeta"),
+    btnOpenCodeOwner: document.getElementById("btnOpenCodeOwner"),
+    codeSummaryGrid: document.getElementById("codeSummaryGrid"),
+    codeKindChips: document.getElementById("codeKindChips"),
+    codeSearchInput: document.getElementById("codeSearchInput"),
+    codeImpactInput: document.getElementById("codeImpactInput"),
+    btnTraceCodeImpact: document.getElementById("btnTraceCodeImpact"),
+    btnAuditCodeContracts: document.getElementById("btnAuditCodeContracts"),
+    btnRefreshCode: document.getElementById("btnRefreshCode"),
+    codeImpactResults: document.getElementById("codeImpactResults"),
+    codeAuditPanel: document.getElementById("codeAuditPanel"),
+    codeFileCount: document.getElementById("codeFileCount"),
+    codeOwnerFilter: document.getElementById("codeOwnerFilter"),
+    codeFileList: document.getElementById("codeFileList"),
+    codeFileDetailEmpty: document.getElementById("codeFileDetailEmpty"),
+    codeFileDetail: document.getElementById("codeFileDetail"),
+    discourseSummaryGrid: document.getElementById("discourseSummaryGrid"),
+    discourseSubtypeChips: document.getElementById("discourseSubtypeChips"),
+    discourseSearchInput: document.getElementById("discourseSearchInput"),
+    btnRefreshDiscourse: document.getElementById("btnRefreshDiscourse"),
+    discourseDocCount: document.getElementById("discourseDocCount"),
+    discourseGenreFilter: document.getElementById("discourseGenreFilter"),
+    discourseDocsList: document.getElementById("discourseDocsList"),
+    discourseDetailEmpty: document.getElementById("discourseDetailEmpty"),
+    discourseDetailBody: document.getElementById("discourseDetailBody"),
+    discDocGenre: document.getElementById("discDocGenre"),
+    discDocTitle: document.getElementById("discDocTitle"),
+    discDocMeta: document.getElementById("discDocMeta"),
+    btnToggleDecontext: document.getElementById("btnToggleDecontext"),
+    btnJumpCoreNode: document.getElementById("btnJumpCoreNode"),
+    discTextBox: document.getElementById("discTextBox"),
+    discBridgesCount: document.getElementById("discBridgesCount"),
+    discBridgesList: document.getElementById("discBridgesList"),
+    discEntitiesCount: document.getElementById("discEntitiesCount"),
+    discEntitiesList: document.getElementById("discEntitiesList"),
     auditBadge: document.getElementById("auditBadge"),
     versionsDriftBadge: document.getElementById("versionsDriftBadge"),
     mobAuditBadge: document.getElementById("mobAuditBadge"),
@@ -156,6 +230,7 @@
     newActionForm: document.getElementById("newActionForm"),
     dirTypeFilter: document.getElementById("dirTypeFilter"),
     dirVerifyFilter: document.getElementById("dirVerifyFilter"),
+    dirLifecycleFilter: document.getElementById("dirLifecycleFilter"),
     dirSearch: document.getElementById("dirSearch"),
     dirTableBody: document.getElementById("dirTableBody"),
     addNodeDialog: document.getElementById("addNodeDialog"),
@@ -189,6 +264,10 @@
       state.activeTypes = new Set(CORE_TYPES);
     } else if (preset === "home") {
       state.activeTypes = new Set(HOME_TYPES);
+    } else if (preset === "people") {
+      state.activeTypes = new Set(PEOPLE_TYPES);
+    } else if (preset === "discourse") {
+      state.activeTypes = new Set(DISCOURSE_TYPES);
     } else if (preset === "versions") {
       state.activeTypes = new Set(VERSIONS_TYPES);
     } else if (preset === "full") {
@@ -392,24 +471,30 @@
       const isFocused = sel && (e.from === sel || e.to === sel);
       const isImpacted = state.impactRootId && (e.from === state.impactRootId || state.impactedIds.has(e.from)) && state.impactedIds.has(e.to);
       const isInferred = Boolean(e.attrs && e.attrs.inferred && !e.attrs.custom);
+      const isBridgeEdge = e.type === "BRIDGES_TO";
+      const isFederatesEdge = e.type === "FEDERATES_WITH";
       ctx.beginPath();
-      if (isInferred && !isFocused && !isImpacted) {
+      if ((isInferred || isBridgeEdge) && !isFocused && !isImpacted) {
         ctx.setLineDash([5, 4]);
       } else {
         ctx.setLineDash([]);
       }
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
-      ctx.lineWidth = isFocused || isImpacted ? 2.2 : 1;
+      ctx.lineWidth = isFocused || isImpacted ? 2.2 : isBridgeEdge || isFederatesEdge ? 1.45 : 1;
       ctx.strokeStyle = isImpacted
         ? "#f59e0b"
         : isFocused
           ? "#38bdf8"
-          : e.attrs && e.attrs.custom
-            ? "rgba(6,182,212,0.55)"
-            : isInferred
-              ? "rgba(167,139,250,0.34)"
-              : "rgba(148,163,184,0.28)";
+          : isBridgeEdge
+            ? "rgba(245, 158, 11, 0.72)"
+            : isFederatesEdge
+              ? "rgba(192, 132, 252, 0.65)"
+              : e.attrs && e.attrs.custom
+                ? "rgba(6,182,212,0.55)"
+                : isInferred
+                  ? "rgba(167,139,250,0.34)"
+                  : "rgba(148,163,184,0.28)";
       ctx.stroke();
       ctx.setLineDash([]);
 
@@ -514,9 +599,18 @@
     const eCnt = s.edgeCount ?? state.edges.length;
     const vPct = a.verificationPct ?? 0;
     const aCnt = s.actionCount ?? state.actions.length;
+    const bCnt = (state.discourseStats && state.discourseStats.bridgeCount) || (s.edgesByType && s.edgesByType.BRIDGES_TO) || 0;
     if (el.statVersion && state.version) el.statVersion.textContent = `v${state.version}`;
+    if (el.statStorage) {
+      const eng = (state.storage && state.storage.engine) || (s.storage && s.storage.engine) || "sqlite-wal";
+      el.statStorage.textContent = eng === "sqlite-wal" ? "SQLite WAL" : eng;
+    }
     el.statNodes.textContent = nCnt;
     el.statEdges.textContent = eCnt;
+    if (el.statBridges) el.statBridges.textContent = bCnt;
+    if (el.discourseBridgeBadge) el.discourseBridgeBadge.textContent = bCnt;
+    const cCnt = (state.codeStats && state.codeStats.bridgeCount) || 0;
+    if (el.codeBridgeBadge) el.codeBridgeBadge.textContent = cCnt;
     el.statVerified.textContent = `${vPct}%`;
     el.statActions.textContent = aCnt;
     const todoCount =
@@ -621,8 +715,27 @@
       if (p) {
         const w = el.canvas.clientWidth || 800;
         const h = el.canvas.clientHeight || 500;
-        state.cam.x = w / 2 - p.x * state.cam.scale;
-        state.cam.y = h / 2 - p.y * state.cam.scale;
+        const targetX = w / 2 - p.x * state.cam.scale;
+        const targetY = h / 2 - p.y * state.cam.scale;
+        const motion = window.PocketUI && window.PocketUI.motion;
+        if (motion && !motion.prefersReducedMotion()) {
+          const sx = state.cam.x;
+          const sy = state.cam.y;
+          const t0 = performance.now();
+          const stepCam = (now) => {
+            const t = Math.min(1, (now - t0) / 360);
+            const ease = 1 - Math.pow(1 - t, 3);
+            state.cam.x = sx + (targetX - sx) * ease;
+            state.cam.y = sy + (targetY - sy) * ease;
+            if (typeof scheduleDraw === "function") scheduleDraw();
+            else if (typeof drawGraph === "function") drawGraph();
+            if (t < 1) requestAnimationFrame(stepCam);
+          };
+          requestAnimationFrame(stepCam);
+        } else {
+          state.cam.x = targetX;
+          state.cam.y = targetY;
+        }
       }
     }
 
@@ -631,10 +744,16 @@
     el.inspTypeBadge.textContent = node.type;
     el.inspTypeBadge.style.borderColor = TYPE_COLORS[node.type] || "#475569";
     el.inspTitle.textContent = node.label;
-    el.inspId.textContent = node.id;
+    const lc = node.attrs && node.attrs.lifecycle;
+    const rel = node.attrs && node.attrs.relevanceScore;
+    const temporalText = lc ? ` • ${lc}${rel != null ? ` (${Math.round(Number(rel) * 100)}%)` : ""}` : "";
+    el.inspId.textContent = `${node.id}${temporalText}`;
 
     el.btnToggleVerify.textContent = node.verified ? "Verified ✓" : "Mark Verified ✓";
     el.btnToggleVerify.classList.toggle("is-verified", Boolean(node.verified));
+    if (window.PocketUI && window.PocketUI.motion) {
+      window.PocketUI.motion.pulse(el.inspectorContent, "pc-stage-enter");
+    }
 
     const crit = node.attrs && node.attrs.criticalWarning;
     el.inspCriticalAlert.textContent = crit ? `CRITICAL GUARDRAIL: ${crit}` : "";
@@ -711,6 +830,39 @@
     });
 
     el.inspAttrsJson.textContent = JSON.stringify({ attrs: node.attrs, tags: node.tags, curated: node.curated }, null, 2);
+
+    const discDocTarget =
+      (node.attrs && (node.attrs.docId || node.attrs.discourseDocId)) ||
+      (node.type === "discourse_doc" ? node.id.replace(/^discourse_doc:/, "") : null);
+    if (el.inspDiscourseBox && el.inspDiscourseMeta && el.btnOpenDiscourseDoc) {
+      if (discDocTarget || node.type === "call_session" || node.type === "notebook") {
+        const bCount = (node.attrs && node.attrs.bridgeCount) || 0;
+        const eCount = (node.attrs && node.attrs.entityCount) || 0;
+        el.inspDiscourseMeta.textContent = discDocTarget
+          ? `Federated SQLite subgraph • ${eCount ? `${eCount} entities, ` : ""}${bCount} GUMBridge links`
+          : "Federated document discourse available in Discourse & Bridges tab";
+        el.btnOpenDiscourseDoc.dataset.docId = discDocTarget || node.id;
+        el.inspDiscourseBox.classList.remove("hidden");
+      } else {
+        el.inspDiscourseBox.classList.add("hidden");
+      }
+    }
+
+    if (el.inspCodeBox && el.inspCodeMeta && el.btnOpenCodeOwner) {
+      const cf = node.attrs && node.attrs.codeFileCount;
+      const cs = node.attrs && node.attrs.codeSymbolCount;
+      const cb = node.attrs && node.attrs.codeBridgeCount;
+      if (node.type === "app" || node.type === "shared_lib") {
+        el.inspCodeMeta.textContent = cf
+          ? `${cf} files • ${cs || 0} symbols • ${cb || 0} contract bridges`
+          : "Inspect code references & implicit bridges in Code Bridges tab";
+        el.btnOpenCodeOwner.dataset.ownerId = node.id;
+        el.inspCodeBox.classList.remove("hidden");
+      } else {
+        el.inspCodeBox.classList.add("hidden");
+      }
+    }
+
     renderCardNavigator();
     draw();
     if (openSheet && state.viewMode === "canvas") openInspectorSheet();
@@ -767,6 +919,8 @@
   function renderCardNavigator() {
     if (!el.mobileNavigator || state.viewMode !== "cards") return;
     const hubs = [
+      { id: "people", label: "People" },
+      { id: "drive", label: "Drive & Waymark" },
       { id: "apps", label: "Apps & Versions" },
       { id: "shared_libs", label: "Shared Libs" },
       { id: "rooms", label: "Rooms" },
@@ -794,7 +948,11 @@
     if (!selNode) {
       el.navBreadcrumbs.classList.add("hidden");
       el.navFocusCard.classList.add("hidden");
-      const filtered = state.nodes.filter((n) => {
+      let filtered = state.nodes.filter((n) => {
+        if (state.navCategory === "people") return n.type === "person" || n.type === "identity";
+        if (state.navCategory === "drive") {
+          return n.type === "waymark_sheet" || n.type === "drive_document" || n.type === "drive_folder";
+        }
         if (state.navCategory === "apps") return n.type === "app";
         if (state.navCategory === "shared_libs") return n.type === "shared_lib";
         if (state.navCategory === "rooms") return n.type === "room";
@@ -805,19 +963,35 @@
         if (state.navCategory === "automations") return n.type === "automation" || n.type === "integration";
         return true;
       });
+      if (state.navCategory === "drive") {
+        filtered = filtered
+          .slice()
+          .sort((a, b) => {
+            const ra = Number((a.attrs && a.attrs.relevanceScore) ?? 1);
+            const rb = Number((b.attrs && b.attrs.relevanceScore) ?? 1);
+            return rb - ra || String(a.label).localeCompare(String(b.label));
+          })
+          .slice(0, 120);
+      }
       const degCount = (id) => state.edges.filter((e) => e.from === id || e.to === id).length;
       el.navBody.innerHTML = filtered.length
         ? `<div class="nav-hub-grid">${filtered
             .map((n) => {
               const a = n.attrs || {};
               const meta =
-                n.type === "app"
-                  ? `v${a.version || "?"} • ${a.versionStatus || "in_sync"}`
-                  : n.type === "host"
-                    ? `${a.online === false ? "OFFLINE" : "ONLINE"} • ${a.roomName || a.roomId || "unassigned"}`
-                    : n.type === "room"
-                      ? `${a.floorId || ""} • ${a.deviceCount ?? degCount(n.id)} linked`
-                      : a.roomName || a.roomId || a.hostId || a.activeHost || `${degCount(n.id)} links`;
+                n.type === "person"
+                  ? `${a.role || a.group || "Person"} • ${degCount(n.id)} links`
+                  : n.type === "identity"
+                    ? `${a.kind || "identity"} • ${degCount(n.id)} links`
+                    : n.type === "waymark_sheet" || n.type === "drive_document" || n.type === "drive_folder"
+                      ? `${a.lifecycle || "active"}${a.relevanceScore != null ? ` (${Math.round(Number(a.relevanceScore) * 100)}%)` : ""} • ${degCount(n.id)} links`
+                      : n.type === "app"
+                        ? `v${a.version || "?"} • ${a.versionStatus || "in_sync"}`
+                        : n.type === "host"
+                          ? `${a.online === false ? "OFFLINE" : "ONLINE"} • ${a.roomName || a.roomId || "unassigned"}`
+                          : n.type === "room"
+                            ? `${a.floorId || ""} • ${a.deviceCount ?? degCount(n.id)} linked`
+                            : a.roomName || a.roomId || a.hostId || a.activeHost || `${degCount(n.id)} links`;
               const verBadge = n.verified ? `<span style="color:var(--ok)">✓</span>` : "";
               return `<button type="button" class="nav-card" data-nav-pick="${escHtml(n.id)}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
@@ -1267,11 +1441,14 @@
   function renderDirectoryView() {
     const tf = el.dirTypeFilter.value;
     const vf = el.dirVerifyFilter.value;
+    const lf = el.dirLifecycleFilter ? el.dirLifecycleFilter.value : "";
     const q = (el.dirSearch.value || "").trim().toLowerCase();
     const rows = state.nodes.filter((n) => {
       if (tf && n.type !== tf) return false;
       if (vf === "verified" && !n.verified) return false;
       if (vf === "unverified" && n.verified) return false;
+      const nLc = (n.attrs && n.attrs.lifecycle) || "active";
+      if (lf && nLc !== lf) return false;
       if (q && !`${n.id} ${n.label} ${(n.aliases || []).join(" ")}`.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -1279,16 +1456,24 @@
       .slice(0, 300)
       .map((n) => {
         const roomOrHost = (n.attrs && (n.attrs.roomName || n.attrs.roomId || n.attrs.hostId || n.attrs.activeHost)) || "-";
-        const status = n.attrs && n.attrs.online !== undefined ? (n.attrs.online ? "ONLINE" : "OFFLINE") : n.attrs && n.attrs.lanIp ? n.attrs.lanIp : "-";
+        const baseStatus =
+          n.attrs && n.attrs.online !== undefined
+            ? (n.attrs.online ? "ONLINE" : "OFFLINE")
+            : n.attrs && n.attrs.lanIp
+              ? n.attrs.lanIp
+              : (n.attrs && n.attrs.temporalClass) || "-";
+        const nLc = n.attrs && n.attrs.lifecycle;
+        const nRel = n.attrs && n.attrs.relevanceScore;
+        const status = nLc ? `${baseStatus} • ${nLc}${nRel != null ? ` (${Math.round(Number(nRel) * 100)}%)` : ""}` : baseStatus;
         return `<tr>
-          <td data-label="Type"><span class="type-pill">${n.type}</span></td>
-          <td data-label="Label"><strong>${n.label}</strong></td>
-          <td data-label="ID"><code>${n.id}</code></td>
-          <td data-label="Room / Host">${roomOrHost}</td>
-          <td data-label="Status">${status}</td>
+          <td data-label="Type"><span class="type-pill">${escHtml(n.type)}</span></td>
+          <td data-label="Label"><strong>${escHtml(n.label)}</strong></td>
+          <td data-label="ID"><code>${escHtml(n.id)}</code></td>
+          <td data-label="Room / Host">${escHtml(roomOrHost)}</td>
+          <td data-label="Status">${escHtml(status)}</td>
           <td data-label="Verified">${n.verified ? "✓ Verified" : "Unverified"}</td>
           <td data-label="Actions">
-            <button class="btn btn-ghost btn-sm dir-jump" data-id="${n.id}">Inspect</button>
+            <button type="button" class="btn btn-ghost btn-sm dir-jump" data-id="${escHtml(n.id)}">Inspect</button>
           </td>
         </tr>`;
       })
@@ -1317,8 +1502,237 @@
           draw();
         });
       }
+    } else if (tabName === "discourse") {
+      loadDiscourseOverview();
+    } else if (tabName === "code") {
+      loadCodeOverview();
     } else if (tabName === "versions") {
       renderVersionsView();
+    }
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function buildHighlightedDiscourseHtml(doc, activeBridgeIdx = null) {
+    if (!doc) return "";
+    if (state.discourseShowDecontext) {
+      const safe = escHtml(doc.decontextualizedText || doc.rawText || "");
+      return safe.replace(/\[([^\]]+-&gt;[^\]]+|[^\]]+->[^\]]+)\]/g, '<span class="span-decontext-tag">[$1]</span>');
+    }
+    const raw = String(doc.rawText || "");
+    const bridges = Array.isArray(doc.bridges) ? doc.bridges : [];
+    const spans = [];
+    bridges.forEach((b, idx) => {
+      if (activeBridgeIdx !== null && activeBridgeIdx !== idx) return;
+      if (Number.isFinite(b.anteCharStart) && Number.isFinite(b.anteCharEnd) && b.anteCharEnd > b.anteCharStart) {
+        spans.push({ start: b.anteCharStart, end: b.anteCharEnd, cls: "span-ante", title: `Antecedent (${b.subtypeString})` });
+      }
+      if (Number.isFinite(b.anaCharStart) && Number.isFinite(b.anaCharEnd) && b.anaCharEnd > b.anaCharStart) {
+        spans.push({ start: b.anaCharStart, end: b.anaCharEnd, cls: "span-ana", title: `Anaphor (${b.subtypeString} -> ${b.antecedent})` });
+      }
+    });
+    spans.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+    const merged = [];
+    let cursor = 0;
+    for (const sp of spans) {
+      if (sp.start < cursor || sp.end > raw.length) continue;
+      merged.push(escHtml(raw.slice(cursor, sp.start)));
+      merged.push(`<mark class="${sp.cls}" title="${escHtml(sp.title)}">${escHtml(raw.slice(sp.start, sp.end))}</mark>`);
+      cursor = sp.end;
+    }
+    merged.push(escHtml(raw.slice(cursor)));
+    return merged.join("");
+  }
+
+  function renderDiscourseDocDetail(doc) {
+    if (!doc) {
+      el.discourseDetailEmpty?.classList.remove("hidden");
+      el.discourseDetailBody?.classList.add("hidden");
+      return;
+    }
+    state.discourseSelectedDoc = doc;
+    el.discourseDetailEmpty?.classList.add("hidden");
+    el.discourseDetailBody?.classList.remove("hidden");
+
+    el.discDocGenre.textContent = doc.genre || "general";
+    el.discDocTitle.textContent = doc.title || doc.docId;
+    el.discDocMeta.textContent = `${doc.docId} • ${doc.sourceKind} • ${doc.extractor} • ${doc.entityCount} entities • ${doc.bridgeCount} bridges`;
+    if (el.btnToggleDecontext) {
+      el.btnToggleDecontext.textContent = state.discourseShowDecontext ? "Show Highlighted Spans" : "Show De-Contextualized RAG";
+    }
+    el.discTextBox.innerHTML = buildHighlightedDiscourseHtml(doc, state.discourseSelectedBridgeIdx);
+
+    const bridges = (doc.bridges || []).filter(
+      (b) => !state.discourseSubtypeFilter || (b.subtypes || []).includes(state.discourseSubtypeFilter)
+    );
+    el.discBridgesCount.textContent = bridges.length;
+    el.discBridgesList.innerHTML = bridges.length
+      ? bridges
+          .map((b, idx) => {
+            const active = state.discourseSelectedBridgeIdx === idx;
+            return `<button type="button" class="bridge-card ${active ? "active" : ""}" data-bridge-idx="${idx}">
+              <div class="bridge-pair">
+                <span class="span-ante">${escHtml(b.antecedent)}</span>
+                <span class="bridge-arrow">&rarr;</span>
+                <span class="subtype-pill">${escHtml(b.subtypeString)}</span>
+                <span class="bridge-arrow">&rarr;</span>
+                <span class="span-ana">${escHtml(b.anaphor)}</span>
+              </div>
+              <div class="muted">${escHtml(b.rationale || b.evidenceSnippet || "")}${b.resolvedDate ? ` • date:${escHtml(b.resolvedDate)}` : ""} (${Math.round((b.confidence || 0.7) * 100)}%)</div>
+            </button>`;
+          })
+          .join("")
+      : `<div class="muted">No bridging links match the current subtype filter.</div>`;
+
+    el.discBridgesList.querySelectorAll("[data-bridge-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = parseInt(btn.dataset.bridgeIdx, 10);
+        state.discourseSelectedBridgeIdx = state.discourseSelectedBridgeIdx === idx ? null : idx;
+        renderDiscourseDocDetail(doc);
+      });
+    });
+
+    const entities = doc.entities || [];
+    el.discEntitiesCount.textContent = entities.length;
+    el.discEntitiesList.innerHTML = entities.length
+      ? entities
+          .map((ent) => {
+            const pct = Math.round((Number(ent.salience) || 0) * 100);
+            const fillCls = pct >= 70 ? "salience-fill-hi" : pct >= 45 ? "salience-fill-mid" : "salience-fill-low";
+            return `<div class="entity-card">
+              <div class="disc-doc-row-top">
+                <strong>${escHtml(ent.label)}</strong>
+                <span class="type-pill">${escHtml(ent.type)} • ${escHtml(ent.infstat)}</span>
+              </div>
+              <div class="muted">Salience ${pct}% • ${ent.mentionCount} mentions • ${ent.bridgeInDegree} incoming bridges</div>
+              <div class="salience-bar"><div class="salience-fill ${fillCls}"></div></div>
+            </div>`;
+          })
+          .join("")
+      : `<div class="muted">No extracted entities recorded.</div>`;
+  }
+
+  async function openDiscourseDoc(docId) {
+    try {
+      const data = await api(`api/discourse/doc/${encodeURIComponent(docId)}`);
+      state.discourseSelectedBridgeIdx = null;
+      renderDiscourseDocDetail(data.doc);
+      renderDiscourseDocsList();
+    } catch (err) {
+      showToast(`Discourse load error: ${err.message}`);
+    }
+  }
+
+  function renderDiscourseDocsList() {
+    const ov = state.discourseOverview;
+    if (!ov || !el.discourseDocsList) return;
+    const genreFilter = el.discourseGenreFilter ? el.discourseGenreFilter.value : "";
+    const docs = (ov.docs || []).filter((d) => {
+      if (genreFilter && d.genre !== genreFilter) return false;
+      if (state.discourseSubtypeFilter) {
+        const cnt = (d.subtypeCounts && d.subtypeCounts[state.discourseSubtypeFilter]) || 0;
+        if (cnt <= 0) return false;
+      }
+      return true;
+    });
+    if (el.discourseDocCount) el.discourseDocCount.textContent = docs.length;
+    el.discourseDocsList.innerHTML = docs.length
+      ? docs
+          .map((d) => {
+            const active = state.discourseSelectedDoc && state.discourseSelectedDoc.docId === d.docId;
+            return `<button type="button" class="disc-doc-card ${active ? "active" : ""}" data-doc-id="${escHtml(d.docId)}">
+              <div class="disc-doc-row-top">
+                <span class="type-pill">${escHtml(d.genre)}</span>
+                <span class="muted">${d.bridgeCount} bridges • ${d.entityCount} entities</span>
+              </div>
+              <strong>${escHtml(d.title)}</strong>
+              <span class="muted">${escHtml(d.sourceKind)} • ${escHtml(d.extractor)}</span>
+            </button>`;
+          })
+          .join("")
+      : `<div class="muted">No federated documents match this filter yet.</div>`;
+
+    el.discourseDocsList.querySelectorAll("[data-doc-id]").forEach((btn) => {
+      btn.addEventListener("click", () => openDiscourseDoc(btn.dataset.docId));
+    });
+  }
+
+  function renderDiscourseView() {
+    const ov = state.discourseOverview;
+    if (!ov || !el.discourseSummaryGrid) return;
+    const st = ov.stats || {};
+    const storage = ov.storage || state.storage || {};
+    const bench = ov.benchmark && ov.benchmark.metrics ? ov.benchmark : null;
+    const anaF1 = bench && bench.metrics.anaphorRecognition ? `${Math.round(bench.metrics.anaphorRecognition.f1 * 100)}%` : "—";
+    const kappa = bench && bench.metrics.subtypeClassification ? bench.metrics.subtypeClassification.cohensKappa : "—";
+
+    el.discourseSummaryGrid.innerHTML = [
+      { k: "Storage Engine", v: `${storage.engine === "sqlite-wal" ? "SQLite WAL" : storage.engine || "SQLite"} (${formatBytes(storage.dbSizeBytes)})` },
+      { k: "Binary Vectors", v: `${storage.embeddingCount ?? 0} Float32 BLOBs` },
+      { k: "Federated Docs", v: `${st.docCount ?? 0} (${formatBytes(st.dbSizeBytes)})` },
+      { k: "Doc Entities / Mentions", v: `${st.entityCount ?? 0} / ${st.mentionCount ?? 0}` },
+      { k: "Typed GUMBridge Links", v: `${st.bridgeCount ?? 0}` },
+      { k: "Local GPU Benchmark", v: bench ? `F1 ${anaF1} • κ=${kappa}` : "Pending run" },
+    ]
+      .map((c) => `<div class="audit-kpi"><div class="k">${escHtml(c.k)}</div><div class="v">${escHtml(c.v)}</div></div>`)
+      .join("");
+
+    const subHist = st.subtypeHistogram || {};
+    const tax = ov.taxonomy || [];
+    if (el.discourseSubtypeChips) {
+      el.discourseSubtypeChips.innerHTML =
+        `<button type="button" class="subtype-chip ${!state.discourseSubtypeFilter ? "active" : ""}" data-subtype="">All Subtypes (${st.bridgeCount ?? 0})</button>` +
+        tax
+          .map((t) => {
+            const cnt = subHist[t.id] || 0;
+            const active = state.discourseSubtypeFilter === t.id;
+            return `<button type="button" class="subtype-chip fam-${escHtml(t.family)} ${active ? "active" : ""}" data-subtype="${escHtml(t.id)}" title="${escHtml(t.description)}">
+              <span>${escHtml(t.id)}</span>
+              <strong>(${cnt})</strong>
+            </button>`;
+          })
+          .join("");
+      el.discourseSubtypeChips.querySelectorAll("[data-subtype]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.discourseSubtypeFilter = btn.dataset.subtype || null;
+          renderDiscourseView();
+          if (state.discourseSelectedDoc) renderDiscourseDocDetail(state.discourseSelectedDoc);
+        });
+      });
+    }
+
+    if (el.discourseGenreFilter) {
+      const genres = Array.from(new Set((ov.docs || []).map((d) => d.genre).filter(Boolean))).sort();
+      const prev = el.discourseGenreFilter.value;
+      el.discourseGenreFilter.innerHTML =
+        `<option value="">All Genres</option>` + genres.map((g) => `<option value="${escHtml(g)}">${escHtml(g)}</option>`).join("");
+      if (genres.includes(prev)) el.discourseGenreFilter.value = prev;
+    }
+
+    renderDiscourseDocsList();
+    if (!state.discourseSelectedDoc && ov.docs && ov.docs.length > 0) {
+      openDiscourseDoc(ov.docs[0].docId);
+    }
+  }
+
+  async function loadDiscourseOverview(targetDocId = null) {
+    try {
+      const data = await api("api/discourse");
+      state.discourseOverview = data;
+      state.discourseStats = data.stats || state.discourseStats;
+      if (data.storage) state.storage = data.storage;
+      updateHeaderStats();
+      renderDiscourseView();
+      if (targetDocId) {
+        await openDiscourseDoc(targetDocId);
+      }
+    } catch (err) {
+      showToast(`Discourse error: ${err.message}`);
     }
   }
 
@@ -1331,6 +1745,9 @@
     state.actions = data.actions || [];
     state.audit = data.audit || null;
     state.summary = data.summary || null;
+    state.storage = data.storage || (data.summary && data.summary.storage) || null;
+    state.discourseStats = data.discourse || null;
+    state.codeStats = data.code || null;
     state.versionControl = data.versionControl || null;
     state.history = data.history || null;
     state.nodeTypes = data.nodeTypes || [];
@@ -1378,6 +1795,339 @@
   });
   document.getElementById("sheetDirectoryBtn")?.addEventListener("click", () => {
     switchTab("directory");
+  });
+  document.getElementById("sheetDiscourseBtn")?.addEventListener("click", () => {
+    switchTab("discourse");
+  });
+  document.getElementById("sheetCodeBtn")?.addEventListener("click", () => {
+    switchTab("code");
+  });
+  el.btnOpenCodeOwner?.addEventListener("click", () => {
+    const ownerId = el.btnOpenCodeOwner.dataset.ownerId || "";
+    state.codeOwnerFilter = ownerId;
+    switchTab("code");
+    loadCodeOverview({ owner: ownerId });
+  });
+  el.btnAuditCodeContracts?.addEventListener("click", () => {
+    if (!el.codeAuditPanel) return;
+    if (!el.codeAuditPanel.classList.contains("hidden")) {
+      el.codeAuditPanel.classList.add("hidden");
+      return;
+    }
+    loadCodeAudit();
+  });
+  el.btnRefreshCode?.addEventListener("click", () => loadCodeOverview({ owner: state.codeOwnerFilter }));
+  el.codeOwnerFilter?.addEventListener("change", () => {
+    state.codeOwnerFilter = el.codeOwnerFilter.value || "";
+    loadCodeOverview({ owner: state.codeOwnerFilter });
+  });
+  el.codeSearchInput?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      loadCodeOverview({ owner: state.codeOwnerFilter, q: el.codeSearchInput.value.trim() });
+    }
+  });
+  el.btnTraceCodeImpact?.addEventListener("click", () => {
+    const target = (el.codeImpactInput && el.codeImpactInput.value.trim()) || "";
+    if (target) runCodeImpactTrace(target);
+  });
+  el.codeImpactInput?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      const target = el.codeImpactInput.value.trim();
+      if (target) runCodeImpactTrace(target);
+    }
+  });
+
+  function renderCodeOverview() {
+    const ov = state.codeOverview;
+    if (!ov || !el.codeSummaryGrid) return;
+    const st = ov.stats || {};
+    const byKind = st.bridgeCountsByKind || {};
+    const aud = ov.auditSummary || null;
+    el.codeSummaryGrid.innerHTML = [
+      { k: "Indexed Files", v: `${st.fileCount ?? 0}` },
+      { k: "Symbols", v: `${st.symbolCount ?? 0}` },
+      { k: "Direct Imports", v: `${st.refCount ?? 0}` },
+      { k: "Contract Bridges", v: `${st.bridgeCount ?? 0}` },
+      { k: "Semantic Vectors", v: `${st.embeddingCount ?? 0}` },
+      { k: "Contract Drift", v: aud ? `${aud.totalFindings ?? 0}` : "—" },
+    ]
+      .map((c) => `<div class="audit-kpi"><div class="k">${escHtml(c.k)}</div><div class="v">${escHtml(c.v)}</div></div>`)
+      .join("");
+
+    if (el.codeKindChips) {
+      const tax = ov.taxonomy || [];
+      el.codeKindChips.innerHTML =
+        `<button type="button" class="subtype-chip ${!state.codeKindFilter ? "active" : ""}" data-code-kind="">All Bridges (${st.bridgeCount ?? 0})</button>` +
+        tax
+          .map((t) => {
+            const active = state.codeKindFilter === t.id;
+            return `<button type="button" class="subtype-chip fam-${escHtml(t.family)} ${active ? "active" : ""}" data-code-kind="${escHtml(t.id)}" title="${escHtml(t.description)}">
+              <span>${escHtml(t.id)}</span>
+              <strong>(${byKind[t.id] || 0})</strong>
+            </button>`;
+          })
+          .join("");
+      el.codeKindChips.querySelectorAll("[data-code-kind]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.codeKindFilter = btn.dataset.codeKind || null;
+          loadCodeOverview({ owner: state.codeOwnerFilter, kind: state.codeKindFilter || "", q: el.codeSearchInput?.value.trim() || "" });
+        });
+      });
+    }
+
+    if (el.codeOwnerFilter) {
+      const fed = ov.federation || [];
+      const prev = state.codeOwnerFilter || "";
+      el.codeOwnerFilter.innerHTML =
+        `<option value="">All Apps &amp; Libs</option>` +
+        fed
+          .map((f) => `<option value="${escHtml(f.ownerNodeId)}">${escHtml(f.coreLabel || f.ownerNodeId)} (${f.fileCount})</option>`)
+          .join("");
+      el.codeOwnerFilter.value = prev;
+    }
+
+    const files = ov.files || [];
+    if (el.codeFileCount) el.codeFileCount.textContent = String(files.length);
+    if (el.codeFileList) {
+      el.codeFileList.innerHTML = files.length
+        ? files
+            .map(
+              (f) => `<button type="button" class="code-file-item ${state.codeSelectedFile === f.filePath ? "active" : ""}" data-file-path="${escHtml(f.filePath)}">
+                <div class="code-file-path">${escHtml(f.filePath)}</div>
+                <div class="code-row-meta">${escHtml(f.ownerNodeId)} • ${f.symbolCount} syms • ${f.bridgeCount} bridges</div>
+              </button>`
+            )
+            .join("")
+        : `<div class="muted">No indexed files match this filter.</div>`;
+      el.codeFileList.querySelectorAll("[data-file-path]").forEach((btn) => {
+        btn.addEventListener("click", () => openCodeFile(btn.dataset.filePath));
+      });
+    }
+    if (!state.codeSelectedFile && files.length > 0) {
+      openCodeFile(files[0].filePath);
+    }
+  }
+
+  async function loadCodeOverview({ owner = "", kind = "", q = "" } = {}) {
+    try {
+      const qs = new URLSearchParams();
+      if (owner) qs.set("owner", owner);
+      if (kind || state.codeKindFilter) qs.set("kind", kind || state.codeKindFilter);
+      if (q) qs.set("q", q);
+      qs.set("limit", "120");
+      const data = await api(`api/code?${qs.toString()}`);
+      state.codeOverview = data;
+      state.codeStats = data.stats || state.codeStats;
+      updateHeaderStats();
+      renderCodeOverview();
+    } catch (err) {
+      showToast(`Code graph error: ${err.message}`);
+    }
+  }
+
+  async function openCodeFile(filePath) {
+    if (!filePath) return;
+    try {
+      const data = await api(`api/code/file?path=${encodeURIComponent(filePath)}`);
+      const f = data.file;
+      if (!f) return;
+      state.codeSelectedFile = f.filePath;
+      el.codeFileList?.querySelectorAll("[data-file-path]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.filePath === f.filePath);
+      });
+      el.codeFileDetailEmpty?.classList.add("hidden");
+      if (!el.codeFileDetail) return;
+      el.codeFileDetail.classList.remove("hidden");
+
+      const symHtml = (f.symbols || []).length
+        ? f.symbols
+            .slice(0, 40)
+            .map((s) => `<span class="code-sym-pill">${escHtml(s.name)}:${s.lineStart}</span>`)
+            .join("")
+        : `<span class="muted">No extracted symbols</span>`;
+
+      const renderBridgeCard = (b, dir) => {
+        const peer = dir === "out" ? b.toFile : b.fromFile;
+        const peerLine = dir === "out" ? b.toLine : b.fromLine;
+        const jumpAttr = peer.startsWith("discourse:") ? "" : `data-jump-file="${escHtml(peer)}"`;
+        return `<button type="button" class="code-row-card" ${jumpAttr}>
+          <div class="bridge-pair">
+            <span class="subtype-pill">${escHtml(b.bridgeKind)}</span>
+            <strong>${escHtml(b.contractKey)}</strong>
+            <span class="bridge-arrow">${dir === "out" ? "&rarr;" : "&larr;"}</span>
+            <code>${escHtml(peer)}:${peerLine}</code>
+          </div>
+          <div class="code-row-meta">${escHtml(b.subtype)} • ${Math.round((b.confidence || 0.8) * 100)}% • ${escHtml(b.rationale)}</div>
+        </button>`;
+      };
+
+      const bridgesOut = f.outboundBridges || [];
+      const bridgesIn = f.inboundBridges || [];
+      const refsOut = f.outboundRefs || [];
+      const refsIn = f.inboundRefs || [];
+
+      el.codeFileDetail.innerHTML = `
+        <div class="code-detail-head">
+          <div>
+            <span class="type-pill">${escHtml(f.ownerNodeId)}</span>
+            <h2 class="code-file-path">${escHtml(f.filePath)}</h2>
+            <code class="muted-code">${escHtml(f.lang)} • ${escHtml(f.lineCount)} lines • ${escHtml(formatBytes(f.sizeBytes))}</code>
+          </div>
+          <button type="button" class="btn btn-warn btn-sm" id="btnTraceSelectedFile">Trace Blast Radius</button>
+        </div>
+        <h4 class="code-section-title">Symbols (${escHtml((f.symbols || []).length)})</h4>
+        <div class="code-sym-list">${symHtml}</div>
+        <h4 class="code-section-title">Outbound Bridges (${bridgesOut.length})</h4>
+        ${bridgesOut.length ? bridgesOut.map((b) => renderBridgeCard(b, "out")).join("") : `<div class="muted">None</div>`}
+        <h4 class="code-section-title">Inbound Bridges (${bridgesIn.length})</h4>
+        ${bridgesIn.length ? bridgesIn.map((b) => renderBridgeCard(b, "in")).join("") : `<div class="muted">None</div>`}
+        <h4 class="code-section-title">Direct Imports (${refsOut.length} out / ${refsIn.length} in)</h4>
+        ${refsOut.slice(0, 20).map((r) => `<button type="button" class="code-row-card" data-jump-file="${escHtml(r.toFile)}"><code>&rarr; ${escHtml(r.toFile)}</code> <span class="code-row-meta">${escHtml(r.refKind)} (${escHtml(r.spec)})</span></button>`).join("")}
+        ${refsIn.slice(0, 20).map((r) => `<button type="button" class="code-row-card" data-jump-file="${escHtml(r.fromFile)}"><code>&larr; ${escHtml(r.fromFile)}</code> <span class="code-row-meta">${escHtml(r.refKind)}</span></button>`).join("")}
+      `;
+      document.getElementById("btnTraceSelectedFile")?.addEventListener("click", () => {
+        if (el.codeImpactInput) el.codeImpactInput.value = f.filePath;
+        runCodeImpactTrace(f.filePath);
+      });
+      el.codeFileDetail.querySelectorAll("[data-jump-file]").forEach((btn) => {
+        btn.addEventListener("click", () => openCodeFile(btn.dataset.jumpFile));
+      });
+    } catch (err) {
+      showToast(`File error: ${err.message}`);
+    }
+  }
+
+  async function loadCodeAudit() {
+    if (!el.codeAuditPanel) return;
+    try {
+      const data = await api("api/code/audit");
+      const aud = data.audit || {};
+      const counts = aud.countsByKind || {};
+      const findings = Array.isArray(aud.findings) ? aud.findings : [];
+      const chipsHtml = Object.entries(counts)
+        .map(([k, v]) => `<span class="subtype-chip">${escHtml(k)} <strong>(${escHtml(v)})</strong></span>`)
+        .join("");
+      const listHtml = findings.length
+        ? findings
+            .slice(0, 60)
+            .map(
+              (f) => `<button type="button" class="code-audit-row code-audit-sev-${escHtml(f.severity || "info")}" data-audit-file="${escHtml(f.filePath)}">
+                <div class="bridge-pair">
+                  <span class="subtype-pill">${escHtml(f.kind)}</span>
+                  <strong>${escHtml(f.contractKey)}</strong>
+                  <span class="muted">${escHtml(f.filePath)}:${escHtml(f.line)}</span>
+                </div>
+                <div class="code-row-meta">${escHtml(f.message)}</div>
+              </button>`
+            )
+            .join("")
+        : `<div class="muted">No contract drift findings detected.</div>`;
+      el.codeAuditPanel.classList.remove("hidden");
+      el.codeAuditPanel.innerHTML = `
+        <div class="code-impact-head">
+          <strong>Contract Drift Audit (${escHtml(aud.totalFindings ?? findings.length)} findings)</strong>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnCloseCodeAudit">Close</button>
+        </div>
+        <div class="code-audit-chips">${chipsHtml}</div>
+        <div class="code-audit-list">${listHtml}</div>
+      `;
+      document.getElementById("btnCloseCodeAudit")?.addEventListener("click", () => {
+        el.codeAuditPanel.classList.add("hidden");
+      });
+      el.codeAuditPanel.querySelectorAll("[data-audit-file]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const fp = btn.dataset.auditFile;
+          if (fp) openCodeFile(fp);
+        });
+      });
+    } catch (err) {
+      showToast(`Contract audit error: ${err.message}`);
+    }
+  }
+
+  async function runCodeImpactTrace(target) {
+    if (!el.codeImpactResults) return;
+    try {
+      const data = await api(`api/code/impact?target=${encodeURIComponent(target)}&depth=4`);
+      const files = data.impactedFiles || [];
+      const owners = data.impactedOwners || [];
+      el.codeImpactResults.classList.remove("hidden");
+      el.codeImpactResults.innerHTML = `
+        <div class="code-impact-head">
+          <strong>Blast radius for <code>${escHtml(target)}</code>: ${files.length} files across ${owners.length} owners</strong>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnClearCodeImpact">Clear</button>
+        </div>
+        <div class="code-impact-grid">
+          ${files
+            .slice(0, 36)
+            .map(
+              (f) => `<button type="button" class="code-jump-btn" data-impact-file="${escHtml(f.filePath)}">d${f.depth} ${escHtml(f.filePath)}</button>`
+            )
+            .join("")}
+        </div>
+      `;
+      document.getElementById("btnClearCodeImpact")?.addEventListener("click", () => {
+        el.codeImpactResults.classList.add("hidden");
+      });
+      el.codeImpactResults.querySelectorAll("[data-impact-file]").forEach((btn) => {
+        btn.addEventListener("click", () => openCodeFile(btn.dataset.impactFile));
+      });
+    } catch (err) {
+      showToast(`Impact trace error: ${err.message}`);
+    }
+  }
+  el.btnOpenDiscourseDoc?.addEventListener("click", () => {
+    const docId = el.btnOpenDiscourseDoc.dataset.docId;
+    switchTab("discourse");
+    if (docId) loadDiscourseOverview(docId);
+  });
+  el.btnRefreshDiscourse?.addEventListener("click", () => loadDiscourseOverview());
+  el.discourseGenreFilter?.addEventListener("change", renderDiscourseDocsList);
+  el.btnToggleDecontext?.addEventListener("click", () => {
+    state.discourseShowDecontext = !state.discourseShowDecontext;
+    if (state.discourseSelectedDoc) renderDiscourseDocDetail(state.discourseSelectedDoc);
+  });
+  el.btnJumpCoreNode?.addEventListener("click", () => {
+    const doc = state.discourseSelectedDoc;
+    if (!doc) return;
+    const candidateId =
+      (doc.parentNodeId && state.nodesById.has(doc.parentNodeId) && doc.parentNodeId) ||
+      state.nodes.find((n) => n.type === "discourse_doc" && n.attrs && n.attrs.docId === doc.docId)?.id;
+    if (candidateId) {
+      switchTab("explorer");
+      applyPresetFilter("discourse");
+      selectNode(candidateId, { centerCamera: true, openSheet: true });
+    } else {
+      showToast("Run Sync Live to materialize this node in Explorer");
+    }
+  });
+  el.discourseSearchInput?.addEventListener("input", async () => {
+    const q = el.discourseSearchInput.value.trim();
+    if (!q) {
+      renderDiscourseDocsList();
+      return;
+    }
+    try {
+      const res = await api(`api/discourse/search?q=${encodeURIComponent(q)}`);
+      if (el.discourseDocCount) el.discourseDocCount.textContent = res.hits.length;
+      el.discourseDocsList.innerHTML = res.hits.length
+        ? res.hits
+            .map((h) => `<button type="button" class="disc-doc-card" data-doc-id="${escHtml(h.docId)}">
+              <div class="disc-doc-row-top">
+                <span class="type-pill">${escHtml(h.genre)}</span>
+                <span class="muted">${h.bridgeCount} bridges • score ${h.score}</span>
+              </div>
+              <strong>${escHtml(h.title)}</strong>
+              <span class="muted">${escHtml(String(h.snippet || "").slice(0, 95))}...</span>
+            </button>`)
+            .join("")
+        : `<div class="muted">No discourse matches for "${escHtml(q)}".</div>`;
+      el.discourseDocsList.querySelectorAll("[data-doc-id]").forEach((btn) => {
+        btn.addEventListener("click", () => openDiscourseDoc(btn.dataset.docId));
+      });
+    } catch {}
   });
   el.btnModeCards?.addEventListener("click", () => setExplorerMode("cards"));
   el.btnModeCanvas?.addEventListener("click", () => setExplorerMode("canvas"));
@@ -1719,6 +2469,7 @@
 
   el.dirTypeFilter.addEventListener("change", renderDirectoryView);
   el.dirVerifyFilter.addEventListener("change", renderDirectoryView);
+  if (el.dirLifecycleFilter) el.dirLifecycleFilter.addEventListener("change", renderDirectoryView);
   el.dirSearch.addEventListener("input", renderDirectoryView);
 
   window.addEventListener("resize", draw);

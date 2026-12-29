@@ -1,6 +1,6 @@
 {
   "name": "knowledge-graph",
-  "version": "1.0.6",
+  "version": "1.0.21",
   "private": false,
   "description": "Interactive Pocket Cloud Systems Knowledge Graph Explorer, Curation & Action Verifier",
   "main": "server.js",

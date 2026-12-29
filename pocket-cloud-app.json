@@ -1,7 +1,7 @@
 {
   "name": "knowledge-graph",
   "displayName": "Knowledge Graph",
-  "version": "1.0.6",
+  "version": "1.0.21",
   "description": "Interactive Pocket Cloud Systems Knowledge Graph Explorer, Human Curation & Cached Action Verifier",
   "port": 3300,
   "basePath": "/knowledge-graph",
@@ -11,9 +11,11 @@
   "entry": "server.js",
   "sharedLibs": [
     "knowledge-graph",
+    "drive-indexer",
     "event-bus",
     "app-kit",
-    "ui-kit"
+    "ui-kit",
+    "command-bus"
   ],
   "defaultRole": "web",
   "icon": "KG",

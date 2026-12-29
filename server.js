@@ -114,6 +114,26 @@ function createKnowledgeGraphApp(opts = {}) {
 
   const store = new kg.KnowledgeGraphStore({ filePath: graphPath });
   store.load();
+  const discourseStore = kg.standards.createDiscourseStore(
+    opts.discourseDbPath || process.env.POCKET_CLOUD_DISCOURSE_DB || null
+  );
+  const codeStore = kg.standards.createCodeStore(
+    opts.codeDbPath || process.env.POCKET_CLOUD_CODE_DB || null
+  );
+  const benchmarkPath =
+    opts.benchmarkPath ||
+    process.env.POCKET_CLOUD_GUMBRIDGE_BENCH ||
+    path.join(os.homedir(), ".cluster", "data", "knowledge-graph", "gumbridge-benchmark.json");
+  const vectorStore = kg.standards.semantic.createVectorStore(
+    graphPath.replace(/\.json$/i, "") + ".vectors.json",
+    { sqliteStore: store._sqliteStore || null }
+  );
+  const localAi =
+    opts.localAi !== undefined
+      ? opts.localAi
+      : appKit.createLocalAiClient({
+          ollamaUrl: opts.ollamaUrl || process.env.LOCAL_AI_URL || undefined,
+        });
 
   const disableMqtt = Boolean(opts.disableMqtt || process.env.DISABLE_MQTT === "1");
   const bus = disableMqtt
@@ -136,12 +156,37 @@ function createKnowledgeGraphApp(opts = {}) {
 
   let syncInFlight = null;
   let periodicTimer = null;
+  const overlayPath = path.join(dataDir, "workstation-overlay.json");
+
+  function applyWorkstationOverlay() {
+    try {
+      if (!fs.existsSync(overlayPath)) return { appliedNodes: 0, appliedEdges: 0 };
+      const ov = JSON.parse(fs.readFileSync(overlayPath, "utf8"));
+      let appliedNodes = 0;
+      let appliedEdges = 0;
+      for (const n of Array.isArray(ov.nodes) ? ov.nodes : []) {
+        if (!n || !n.id || !n.type) continue;
+        if (store.getNode(n.id)) continue;
+        store.upsertNode(n);
+        appliedNodes += 1;
+      }
+      for (const e of Array.isArray(ov.edges) ? ov.edges : []) {
+        if (!e || !e.from || !e.to || !e.type) continue;
+        store.upsertEdge(e);
+        appliedEdges += 1;
+      }
+      if (appliedNodes > 0 || appliedEdges > 0) store.save();
+      return { appliedNodes, appliedEdges };
+    } catch {
+      return { appliedNodes: 0, appliedEdges: 0 };
+    }
+  }
 
   async function runSync(syncOverrides = {}) {
     if (syncInFlight) return syncInFlight;
     syncInFlight = (async () => {
       try {
-        return await kg.syncKnowledgeGraph({
+        const res = await kg.syncKnowledgeGraph({
           store,
           repoRoot,
           live: true,
@@ -155,6 +200,8 @@ function createKnowledgeGraphApp(opts = {}) {
           nodeRedUrl,
           ...syncOverrides,
         });
+        applyWorkstationOverlay();
+        return res;
       } finally {
         syncInFlight = null;
       }
@@ -197,6 +244,15 @@ function createKnowledgeGraphApp(opts = {}) {
     }
   }
 
+  function readBenchmarkReport() {
+    try {
+      if (benchmarkPath && fs.existsSync(benchmarkPath)) {
+        return JSON.parse(fs.readFileSync(benchmarkPath, "utf8"));
+      }
+    } catch {}
+    return null;
+  }
+
   function buildGraphPayload() {
     store.ensureLoaded();
     return {
@@ -204,6 +260,9 @@ function createKnowledgeGraphApp(opts = {}) {
       version: PKG_VERSION,
       nodeId,
       summary: store.summary(),
+      storage: store.getStorageStats(),
+      discourse: discourseStore.getStats(),
+      code: codeStore.getStats(),
       nodes: Object.values(store.state.nodes || {}),
       edges: store.state.edges || [],
       actions: store.listActions(),
@@ -214,6 +273,7 @@ function createKnowledgeGraphApp(opts = {}) {
       audit: store.buildAuditReport(),
       nodeTypes: kg.NODE_TYPES,
       edgeTypes: kg.EDGE_TYPES,
+      gumbridgeSubtypes: kg.GUMBRIDGE_SUBTYPES,
     };
   }
 
@@ -248,8 +308,193 @@ function createKnowledgeGraphApp(opts = {}) {
           version: PKG_VERSION,
           nodeId,
           summary: store.summary(),
+          storage: store.getStorageStats(),
+          discourse: discourseStore.getStats(),
+          code: codeStore.getStats(),
           mqtt: bus ? bus.getSnapshot() : { connected: false, disabled: true },
         });
+      }
+
+      if (p === "/api/discourse" && req.method === "GET") {
+        const genre = u.searchParams.get("genre") || null;
+        const sourceKind = u.searchParams.get("sourceKind") || null;
+        const limit = Math.min(Math.max(parseInt(u.searchParams.get("limit") || "100", 10) || 100, 1), 300);
+        return sendJson(res, 200, {
+          ok: true,
+          stats: discourseStore.getStats(),
+          taxonomy: kg.standards.gumbridge.GUMBRIDGE_TAXONOMY,
+          negativeRules: kg.standards.gumbridge.GUMBRIDGE_NEGATIVE_RULES,
+          docs: discourseStore.listDocs({ genre, sourceKind, limit }),
+          federation: discourseStore.federatedJoinWithCore(store.dbPath, { limit: 60 }),
+          benchmark: readBenchmarkReport(),
+          storage: store.getStorageStats(),
+        });
+      }
+
+      if (p === "/api/discourse/search" && req.method === "GET") {
+        const q = u.searchParams.get("q") || "";
+        const limit = Math.min(Math.max(parseInt(u.searchParams.get("limit") || "20", 10) || 20, 1), 100);
+        const hits = discourseStore.searchDiscourse(q, { limit });
+        return sendJson(res, 200, { ok: true, query: q, count: hits.length, hits });
+      }
+
+      if (p.startsWith("/api/discourse/doc/") && req.method === "GET") {
+        const rawId = decodeURIComponent(p.slice("/api/discourse/doc/".length));
+        const lookupId = rawId.startsWith("discourse_doc:")
+          ? (() => {
+              const n = store.getNode(rawId);
+              return (n && n.attrs && n.attrs.docId) || rawId.replace(/^discourse_doc:/, "");
+            })()
+          : rawId;
+        const doc = discourseStore.getDoc(lookupId) || discourseStore.getDoc(rawId);
+        if (!doc) return sendJson(res, 404, { ok: false, error: `Unknown discourse document '${rawId}'` });
+        return sendJson(res, 200, {
+          ok: true,
+          doc,
+          federation: discourseStore.federatedJoinWithCore(store.dbPath, { docId: doc.docId, limit: 10 }),
+        });
+      }
+
+      if (p === "/api/discourse/extract" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        if (!body.text || String(body.text).trim().length < 20) {
+          return sendJson(res, 400, { ok: false, error: "text (>= 20 chars) is required" });
+        }
+        const extracted = await kg.standards.gumbridge.extractDocumentDiscourse(
+          {
+            docId: body.docId || null,
+            title: body.title || "Ad-hoc Discourse Sample",
+            text: String(body.text),
+            genre: body.genre || "general",
+            sourceKind: body.sourceKind || "manual",
+            parentNodeId: body.parentNodeId || null,
+            anchorDate: body.anchorDate || null,
+          },
+          { localAi, model: body.model || "qwen2.5:3b", mode: body.mode || "auto" }
+        );
+        discourseStore.upsertDocumentDiscourse(extracted);
+        return sendJson(res, 200, { ok: true, doc: extracted, stats: discourseStore.getStats() });
+      }
+
+      if (p === "/api/discourse/sync" && req.method === "POST") {
+        const expected = (process.env.CLUSTER_TOKEN || "").trim();
+        const provided = String(req.headers["x-cluster-token"] || "").trim();
+        if (expected && (!provided || !timingSafeMatch(provided, expected))) {
+          return sendJson(res, 401, { ok: false, error: "Unauthorized discourse sync" });
+        }
+        const body = await readJsonBody(req, 8 * 1024 * 1024);
+        const docs = Array.isArray(body.docs) ? body.docs : [];
+        let syncedDocs = 0;
+        for (const d of docs) {
+          if (!d || !d.docId) continue;
+          discourseStore.upsertDocumentDiscourse(d);
+          syncedDocs += 1;
+        }
+        if (body.benchmark && typeof body.benchmark === "object" && benchmarkPath) {
+          fs.mkdirSync(path.dirname(benchmarkPath), { recursive: true });
+          fs.writeFileSync(benchmarkPath, JSON.stringify(body.benchmark, null, 2) + "\n", "utf8");
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          nodeId,
+          syncedDocs,
+          stats: discourseStore.getStats(),
+        });
+      }
+
+      if (p === "/api/code" && req.method === "GET") {
+        const ownerNodeId = u.searchParams.get("owner") || null;
+        const bridgeKind = u.searchParams.get("kind") || null;
+        const query = u.searchParams.get("q") || null;
+        const limit = Math.min(Math.max(parseInt(u.searchParams.get("limit") || "120", 10) || 120, 1), 300);
+        const contractAudit = codeStore.getContractAudit();
+        return sendJson(res, 200, {
+          ok: true,
+          stats: codeStore.getStats(),
+          auditSummary: contractAudit
+            ? {
+                auditedAt: contractAudit.auditedAt,
+                totalFindings: contractAudit.totalFindings,
+                countsByKind: contractAudit.countsByKind,
+              }
+            : null,
+          taxonomy: kg.standards.codeBridge.CODE_BRIDGE_TAXONOMY,
+          files: codeStore.listFiles({ ownerNodeId, query, limit }),
+          bridges: codeStore.listBridges({ bridgeKind, ownerNodeId, query, limit }),
+          federation: codeStore.federatedJoinWithCore(store.dbPath, { limit: 80 }),
+        });
+      }
+
+      if (p === "/api/code/audit" && req.method === "GET") {
+        const forceRefresh = u.searchParams.get("refresh") === "true" || u.searchParams.get("refresh") === "1";
+        let contractAudit = !forceRefresh ? codeStore.getContractAudit() : null;
+        if (!contractAudit && fs.existsSync(path.join(repoRoot, "apps"))) {
+          const indexed = kg.standards.codeBridge.indexCodebase({
+            rootDir: repoRoot,
+            discourseStore: discourseStore.isAvailable() ? discourseStore : null,
+          });
+          contractAudit = indexed.contractAudit || null;
+          if (contractAudit) codeStore.saveContractAudit(contractAudit);
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          audit: contractAudit || {
+            auditedAt: null,
+            totalFindings: 0,
+            countsByKind: {
+              "stale-doc-ref": 0,
+              "orphan-route-call": 0,
+              "orphan-mqtt-pub": 0,
+              "unreferenced-schema-table": 0,
+            },
+            findings: [],
+          },
+        });
+      }
+
+      if (p === "/api/code/search" && req.method === "GET") {
+        const q = u.searchParams.get("q") || "";
+        const limit = Math.min(Math.max(parseInt(u.searchParams.get("limit") || "25", 10) || 25, 1), 100);
+        const hits = codeStore.searchCode(q, { limit });
+        return sendJson(res, 200, { ok: true, query: q, count: hits.length, hits });
+      }
+
+      if (p === "/api/code/file" && req.method === "GET") {
+        const filePath = u.searchParams.get("path") || "";
+        const detail = codeStore.getFileDetail(filePath);
+        if (!detail) return sendJson(res, 404, { ok: false, error: `Unknown indexed file '${filePath}'` });
+        return sendJson(res, 200, { ok: true, file: detail });
+      }
+
+      if (p === "/api/code/impact" && req.method === "GET") {
+        const target = u.searchParams.get("target") || "";
+        const depth = Math.min(Math.max(parseInt(u.searchParams.get("depth") || "4", 10) || 4, 1), 6);
+        const limit = Math.min(Math.max(parseInt(u.searchParams.get("limit") || "100", 10) || 100, 10), 250);
+        if (!target) return sendJson(res, 400, { ok: false, error: "target query param is required" });
+        return sendJson(res, 200, { ok: true, ...codeStore.traceCodeImpact(target, { maxDepth: depth, limit }) });
+      }
+
+      if (p === "/api/code/index" && req.method === "POST") {
+        if (!fs.existsSync(path.join(repoRoot, "apps"))) {
+          return sendJson(res, 400, { ok: false, error: `Repo root '${repoRoot}' not available on this host` });
+        }
+        const indexed = kg.standards.codeBridge.indexCodebase({
+          rootDir: repoRoot,
+          discourseStore: discourseStore.isAvailable() ? discourseStore : null,
+        });
+        const saved = codeStore.replaceIndex(indexed);
+        return sendJson(res, 200, { ok: saved.ok, durationMs: indexed.meta.durationMs, stats: saved.stats });
+      }
+
+      if (p === "/api/code/sync" && req.method === "POST") {
+        const expected = (process.env.CLUSTER_TOKEN || "").trim();
+        const provided = String(req.headers["x-cluster-token"] || "").trim();
+        if (expected && (!provided || !timingSafeMatch(provided, expected))) {
+          return sendJson(res, 401, { ok: false, error: "Unauthorized code sync" });
+        }
+        const body = await readJsonBody(req, 32 * 1024 * 1024);
+        const saved = codeStore.importSyncBundle(body);
+        return sendJson(res, 200, { ok: saved.ok, nodeId, stats: saved.stats });
       }
 
       if (p === "/api/graph" && req.method === "GET") {
@@ -301,15 +546,119 @@ function createKnowledgeGraphApp(opts = {}) {
         });
       }
 
+      if (p === "/api/context-sync/status" && req.method === "GET") {
+        const wcs = kg.standards.waymarkContextSync;
+        return sendJson(res, 200, wcs.getContextSyncStatus());
+      }
+
+      if (p === "/api/context-sync/run" && req.method === "POST") {
+        const wcs = kg.standards.waymarkContextSync;
+        const body = await readJsonBody(req).catch(() => ({}));
+        const dryRun = Boolean(body.dryRun);
+        const status = wcs.getContextSyncStatus();
+        if (!dryRun && !status.tokenPresent) {
+          return sendJson(res, 503, {
+            ok: false,
+            error: "Waymark OAuth token not available on this host",
+            oauthTokenPath: status.oauthTokenPath,
+          });
+        }
+        store.ensureLoaded();
+        const compile = (knownIds = {}) =>
+          wcs.compileContextBundle({
+            store,
+            codeStore: codeStore && codeStore.isAvailable() ? codeStore : null,
+            repoDir: repoRoot,
+            privacyMax: "private",
+            knownIds,
+          });
+        const prev = wcs.loadSyncState();
+        const bundle = compile({
+          folderId: prev.folderId,
+          sheets: Object.fromEntries(Object.entries(prev.sheets || {}).map(([k, v]) => [k, v && v.sheetId])),
+          docs: Object.fromEntries(Object.entries(prev.docs || {}).map(([k, v]) => [k, v && v.fileId])),
+        });
+        const out = await wcs.publishContextBundle({
+          bundle,
+          recompileWithIds: (ids) => compile(ids),
+          dryRun,
+          force: Boolean(body.force),
+          includeDocs: body.includeDocs !== false,
+          includeSheets: body.includeSheets !== false,
+        });
+        return sendJson(res, 200, out);
+      }
+
       if (p === "/api/export" && req.method === "GET") {
         store.ensureLoaded();
-        const body = JSON.stringify(store.state, null, 2) + "\n";
+        const format = u.searchParams.get("format") || "json";
+        const privacyMax = u.searchParams.get("privacy") || "vault";
+        const namespace = u.searchParams.get("namespace") || null;
+        const includeRetired = u.searchParams.get("includeRetired") === "true" || format === "json";
+        const exported = kg.standards.exportGraph(store.state, format, {
+          privacyMax,
+          namespace,
+          includeRetired,
+        });
         res.writeHead(200, {
-          "Content-Type": "application/json; charset=utf-8",
-          "Content-Disposition": 'attachment; filename="pocket-cloud-knowledge-graph.json"',
+          "Content-Type": exported.contentType,
+          "Content-Disposition": `attachment; filename="pocket-cloud-knowledge-graph.${exported.extension}"`,
           "Cache-Control": "no-store",
         });
-        return res.end(body);
+        return res.end(exported.body);
+      }
+
+      if (p === "/api/schema" && req.method === "GET") {
+        return sendJson(res, 200, {
+          ok: true,
+          ...kg.standards.schemaRegistry.describe(),
+          collectors: kg.standards.collectorRegistry.listCollectors(),
+        });
+      }
+
+      if (p === "/api/embed" && req.method === "POST") {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await kg.standards.semantic.embedGraphNodes(store, localAi, {
+          vectorStore,
+          model: body.model || "nomic-embed-text",
+          limit: body.limit || 1500,
+          force: Boolean(body.force),
+        });
+        return sendJson(res, 200, out);
+      }
+
+      if (p === "/api/query" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const mode = String(body.mode || "pattern").toLowerCase();
+        if (mode === "semantic" || (mode === "context" && body.useEmbeddings !== false)) {
+          const result = await kg.standards.semantic.semanticContextSearch(store, body.query || "", {
+            localAi: body.useEmbeddings === false ? null : localAi,
+            vectorStore,
+            discourseStore,
+            codeStore,
+            recentTurns: Array.isArray(body.recentTurns) ? body.recentTurns : [],
+            privacyMax: body.privacyMax || "lan",
+            namespaces: body.namespaces || null,
+            tokenBudget: body.tokenBudget || 1200,
+            surface: body.surface || "api",
+            asOf: body.asOf || null,
+          });
+          const summary = store.summary();
+          const overviewText = `KG: ${summary.nodeCount} nodes, ${summary.edgeCount} edges, ${summary.hostsCount} hosts (${(summary.onlineHosts || []).slice(0, 6).join(", ")}).`;
+          return sendJson(res, 200, { ok: true, mode, overviewText, ...result });
+        }
+        if (mode === "context") {
+          const result = store.compileContext({ ...body, discourseStore, codeStore });
+          const summary = store.summary();
+          const overviewText = `KG: ${summary.nodeCount} nodes, ${summary.edgeCount} edges, ${summary.hostsCount} hosts.`;
+          return sendJson(res, 200, { ok: true, mode: "context", overviewText, ...result });
+        }
+        if (mode === "fts") {
+          const hits = store.searchFts(body.query || "", body);
+          return sendJson(res, 200, { ok: true, mode: "fts", count: hits.length, hits });
+        }
+        const result = store.queryPattern(body);
+        return sendJson(res, 200, { ok: true, mode: "pattern", ...result });
       }
 
       if (p.startsWith("/api/node/") && req.method === "GET") {
@@ -400,6 +749,71 @@ function createKnowledgeGraphApp(opts = {}) {
         return sendJson(res, 201, { ok: true, action, actions: store.listActions() });
       }
 
+      if (p === "/api/run" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const mergedParams = { ...(body.params || {}), confirmCritical: Boolean(body.confirmCritical) };
+        const resolution = store.resolveAction(body.actionId || body.intent || "", mergedParams);
+        if (!resolution.matched) {
+          return sendJson(res, 404, {
+            ok: false,
+            matched: false,
+            error: `No cached action matched '${body.actionId || body.intent || ""}'`,
+            resolution,
+          });
+        }
+        if (resolution.requiresConfirmation) {
+          return sendJson(res, 409, {
+            ok: false,
+            matched: true,
+            requiresConfirmation: true,
+            warning: resolution.warning,
+            resolution,
+          });
+        }
+        if (body.dryRun) {
+          return sendJson(res, 200, { ok: true, dryRun: true, executed: false, resolution });
+        }
+        const startedAt = Date.now();
+        const results = [];
+        const tok = (process.env.CLUSTER_TOKEN || "").trim();
+        const headers = tok ? { "X-Cluster-Token": tok } : {};
+        try {
+          for (const step of resolution.steps || []) {
+            if (step.kind === "bus_cmd") {
+              const out = await fetchJsonNode(`${clusterAgentUrl.replace(/\/+$/, "")}/api/cmd/dispatch`, {
+                method: "POST",
+                headers,
+                body: {
+                  actionId: step.actionId,
+                  params: step.params || {},
+                  source: { surface: "web-agy", actor: "knowledge-graph" },
+                  options: { confirmCritical: Boolean(body.confirmCritical) },
+                },
+                timeoutMs: 10000,
+              });
+              results.push({ kind: "bus_cmd", actionId: step.actionId, result: out });
+            } else if (step.kind === "http") {
+              const out = await fetchJsonNode(step.url, {
+                method: step.method || "GET",
+                headers,
+                body: step.body || null,
+                timeoutMs: 10000,
+              });
+              results.push({ kind: "http", url: step.url, result: out });
+            } else {
+              throw new Error(`Step kind '${step.kind}' requires CLI or MCP execution`);
+            }
+          }
+          const latencyMs = Date.now() - startedAt;
+          store.recordActionOutcome(resolution.actionId, { ok: true, latencyMs });
+          return sendJson(res, 200, { ok: true, executed: true, latencyMs, resolution, results });
+        } catch (err) {
+          const latencyMs = Date.now() - startedAt;
+          store.recordActionOutcome(resolution.actionId, { ok: false, latencyMs, error: err.message });
+          return sendJson(res, 502, { ok: false, error: err.message, latencyMs, resolution, results });
+        }
+      }
+
       if (p === "/api/overrides/sync" && req.method === "POST") {
         const expected = (process.env.CLUSTER_TOKEN || "").trim();
         const provided = String(req.headers["x-cluster-token"] || "").trim();
@@ -409,6 +823,37 @@ function createKnowledgeGraphApp(opts = {}) {
         const body = await readJsonBody(req);
         store.mergeOverrides(body.overrides || {});
         return sendJson(res, 200, { ok: true, nodeId, summary: store.summary() });
+      }
+
+      if (p === "/api/snapshot/sync" && req.method === "POST") {
+        const expected = (process.env.CLUSTER_TOKEN || "").trim();
+        const provided = String(req.headers["x-cluster-token"] || "").trim();
+        if (expected && (!provided || !timingSafeMatch(provided, expected))) {
+          return sendJson(res, 401, { ok: false, error: "Unauthorized snapshot sync" });
+        }
+        const body = await readJsonBody(req, 8 * 1024 * 1024);
+        const nodes = Array.isArray(body.nodes) ? body.nodes : [];
+        const edges = Array.isArray(body.edges) ? body.edges : [];
+        fs.mkdirSync(path.dirname(overlayPath), { recursive: true });
+        fs.writeFileSync(
+          overlayPath,
+          JSON.stringify({ syncedAt: body.syncedAt || new Date().toISOString(), nodes, edges }) + "\n",
+          "utf8"
+        );
+        for (const n of nodes) {
+          if (n && n.id && n.type) store.upsertNode(n);
+        }
+        for (const e of edges) {
+          if (e && e.from && e.to && e.type) store.upsertEdge(e);
+        }
+        store.save();
+        return sendJson(res, 200, {
+          ok: true,
+          nodeId,
+          mergedNodes: nodes.length,
+          mergedEdges: edges.length,
+          summary: store.summary(),
+        });
       }
 
       if (req.method === "GET" || req.method === "HEAD") {
