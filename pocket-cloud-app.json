@@ -1,7 +1,7 @@
 {
   "name": "knowledge-graph",
   "displayName": "Knowledge Graph",
-  "version": "1.0.21",
+  "version": "1.0.23",
   "description": "Interactive Pocket Cloud Systems Knowledge Graph Explorer, Human Curation & Cached Action Verifier",
   "port": 3300,
   "basePath": "/knowledge-graph",

@@ -331,6 +331,132 @@ function createKnowledgeGraphApp(opts = {}) {
         });
       }
 
+      if (p === "/api/discourse/subgraphs" && req.method === "GET") {
+        return sendJson(res, 200, {
+          ok: true,
+          subgraphs: typeof discourseStore.listSubgraphs === "function" ? discourseStore.listSubgraphs() : [],
+          stats: discourseStore.getStats(),
+        });
+      }
+
+      if (p === "/api/capabilities" && req.method === "GET") {
+        const sq = store._sqliteStore;
+        const recs = sq && typeof sq.listCapabilitySummaries === "function" ? sq.listCapabilitySummaries() : [];
+        const cards = recs.map((r) => r.capabilityCard).filter(Boolean);
+        return sendJson(res, 200, {
+          ok: true,
+          count: cards.length,
+          cards,
+          atlas: kg.standards.capabilitySummarizer.buildCapabilityAtlas(cards),
+        });
+      }
+
+      if (p === "/api/capabilities/build" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const out = await kg.standards.capabilitySummarizer.buildAllCapabilityCards({
+          store,
+          codeStore: codeStore.isAvailable() ? codeStore : null,
+          discourseStore: discourseStore.isAvailable() ? discourseStore : null,
+          repoRoot: path.resolve(__dirname, "..", ".."),
+          mode: body.mode || "deterministic",
+          force: Boolean(body.force),
+          includeIntegrations: body.includeIntegrations !== false,
+          persist: true,
+        });
+        return sendJson(res, 200, {
+          ok: out.ok,
+          built: out.built,
+          cached: out.cached,
+          total: out.total,
+          cards: out.cards,
+          atlas: out.atlas,
+        });
+      }
+
+      if (p === "/api/combos" && req.method === "GET") {
+        const sq = store._sqliteStore;
+        const status = u.searchParams.get("status") || null;
+        const ownerId = u.searchParams.get("owner") || null;
+        const limit = Math.min(Math.max(parseInt(u.searchParams.get("limit") || "50", 10) || 50, 1), 200);
+        const proposals = sq && typeof sq.listBridgeProposals === "function"
+          ? sq.listBridgeProposals({ status, ownerId, limit })
+          : [];
+        return sendJson(res, 200, { ok: true, count: proposals.length, proposals });
+      }
+
+      if (p === "/api/combos/explore" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const sq = store._sqliteStore;
+        const stored = sq && typeof sq.listCapabilitySummaries === "function" ? sq.listCapabilitySummaries() : [];
+        const cards = stored.length
+          ? stored.filter((r) => body.includeIntegrations || r.kind === "app" || r.kind === "shared_lib").map((r) => r.capabilityCard).filter(Boolean)
+          : (await kg.standards.capabilitySummarizer.buildAllCapabilityCards({
+              store,
+              codeStore: codeStore.isAvailable() ? codeStore : null,
+              discourseStore: discourseStore.isAvailable() ? discourseStore : null,
+              repoRoot: path.resolve(__dirname, "..", ".."),
+              mode: "deterministic",
+              includeIntegrations: Boolean(body.includeIntegrations),
+            })).cards;
+        const vs = kg.standards.semantic.createVectorStore(
+          store.filePath ? store.filePath.replace(/\.json$/i, "") + ".vectors.json" : null,
+          { sqliteStore: sq || null }
+        );
+        const out = await kg.standards.bridgeExplorer.exploreBridgeCombos({
+          store,
+          codeStore: codeStore.isAvailable() ? codeStore : null,
+          discourseStore: discourseStore.isAvailable() ? discourseStore : null,
+          cards,
+          vectorStore: vs,
+          mode: body.mode || "deterministic",
+          top: Math.min(Math.max(Number(body.top) || 20, 1), 50),
+          ownerFilter: body.owner || null,
+          includeExisting: Boolean(body.includeExisting),
+          persist: true,
+        });
+        return sendJson(res, 200, out);
+      }
+
+      if (p === "/api/combos/benchmark" && req.method === "GET") {
+        const sq = store._sqliteStore;
+        const stored = sq && typeof sq.listCapabilitySummaries === "function" ? sq.listCapabilitySummaries() : [];
+        const cards = stored.length
+          ? stored.filter((r) => r.kind === "app" || r.kind === "shared_lib").map((r) => r.capabilityCard).filter(Boolean)
+          : (await kg.standards.capabilitySummarizer.buildAllCapabilityCards({
+              store,
+              codeStore: codeStore.isAvailable() ? codeStore : null,
+              discourseStore: discourseStore.isAvailable() ? discourseStore : null,
+              repoRoot: path.resolve(__dirname, "..", ".."),
+              mode: "deterministic",
+              includeIntegrations: false,
+            })).cards;
+        const vs = kg.standards.semantic.createVectorStore(
+          store.filePath ? store.filePath.replace(/\.json$/i, "") + ".vectors.json" : null,
+          { sqliteStore: sq || null }
+        );
+        return sendJson(
+          res,
+          200,
+          kg.standards.bridgeExplorer.runRetrodictionBenchmark({
+            store,
+            codeStore: codeStore.isAvailable() ? codeStore : null,
+            discourseStore: discourseStore.isAvailable() ? discourseStore : null,
+            cards,
+            vectorStore: vs,
+          })
+        );
+      }
+
+      if (p.startsWith("/api/combos/") && p.endsWith("/feedback") && req.method === "POST") {
+        const id = decodeURIComponent(p.slice("/api/combos/".length, -"/feedback".length));
+        const body = await readJsonBody(req);
+        const out = kg.standards.bridgeExplorer.recordComboFeedback(store, id, {
+          status: body.status || "accepted",
+          feedbackNote: body.note || body.feedbackNote || "",
+        });
+        return sendJson(res, out.ok ? 200 : 404, out);
+      }
+
       if (p === "/api/discourse/search" && req.method === "GET") {
         const q = u.searchParams.get("q") || "";
         const limit = Math.min(Math.max(parseInt(u.searchParams.get("limit") || "20", 10) || 20, 1), 100);
